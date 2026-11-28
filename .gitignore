@@ -12,5 +12,7 @@
 !/tools/**
 !/examples/
 !/examples/**
+!/evidence/
+!/evidence/**
 !/.github/
 !/.github/**
