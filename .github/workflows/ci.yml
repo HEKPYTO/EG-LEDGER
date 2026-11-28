@@ -22,6 +22,8 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked
+      - name: Release build
+        run: cargo build --release --locked
       - name: Vector diff
         run: python3 tools/gen_canon_vectors.py
       - name: Markdown gate

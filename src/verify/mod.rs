@@ -5,8 +5,9 @@ use crate::merkle::{TreeHead, empty_root};
 use crate::receipt::{LedgerState, Receipt, SignedReceipt};
 use std::error::Error;
 use std::fmt;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +55,14 @@ pub fn verify_log_receipts(
         Ok(public) => public,
         Err(_) => return Ok((invalid("invalid public key file"), Vec::new())),
     };
-    let file = File::open(log_path).map_err(|_| VerifyError::Io)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(log_path)
+        .map_err(|_| VerifyError::Io)?;
+    if !file.metadata().map_err(|_| VerifyError::Io)?.is_file() {
+        return Ok((invalid("invalid log file"), Vec::new()));
+    }
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
     let mut state: Option<LedgerState> = None;
@@ -210,7 +218,14 @@ pub fn exit_code(report: &VerifyReport) -> u8 {
 }
 
 fn read_bounded(path: &Path) -> Result<Vec<u8>, ()> {
-    let file = File::open(path).map_err(|_| ())?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| ())?;
+    if !file.metadata().map_err(|_| ())?.is_file() {
+        return Err(());
+    }
     let mut bytes = Vec::new();
     let length = file
         .take((MAX_LINE_BYTES + 1) as u64)

@@ -11,13 +11,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::ffi::CString;
 use std::fs;
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Deserialize, Clone)]
@@ -833,8 +829,8 @@ fn flag_undisclosed_ignores_failed_calls() {
 }
 
 #[test]
-fn prose_facts_come_from_the_verified_read() {
-    let dir = temp_dir("verified-receipt-facts");
+fn prose_rejects_fifo_logs() {
+    let dir = temp_dir("prose-fifo");
     let fact = Fact {
         tool: "write_file".into(),
         target: "notes.txt".into(),
@@ -842,45 +838,10 @@ fn prose_facts_come_from_the_verified_read() {
         ts: "2026-11-28T00:55:00.000Z".into(),
         outcome: "ok".into(),
     };
-    let (log, public, head) = build_log(&dir, &[fact], "s1", Canon::Jcs);
-    let valid = fs::read(&log).unwrap();
-    let mut swapped: Value =
-        serde_json::from_slice(valid.split(|byte| *byte == b'\n').next().unwrap()).unwrap();
-    swapped["call"]["args"]["path"] = json!("other.txt");
-    let mut fake = canonicalize(&serde_json::to_vec(&swapped).unwrap(), Canon::Jcs).unwrap();
-    fake.push(b'\n');
+    let (_, public, head) = build_log(&dir, &[fact], "s1", Canon::Jcs);
     let fifo = dir.join("fifo.jsonl");
     let path = CString::new(fifo.as_os_str().as_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-    let writer_path = fifo.clone();
-    let (go_tx, go_rx) = std::sync::mpsc::channel();
-    let watchdog = go_tx.clone();
-    thread::spawn(move || {
-        thread::sleep(std::time::Duration::from_secs(3));
-        let _ = watchdog.send(());
-    });
-    let writer = thread::spawn(move || {
-        let mut file = OpenOptions::new().write(true).open(&writer_path).unwrap();
-        file.write_all(&valid).unwrap();
-        drop(file);
-        go_rx.recv().unwrap();
-        loop {
-            match OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&writer_path)
-            {
-                Ok(mut file) => {
-                    file.write_all(&fake).unwrap();
-                    break;
-                }
-                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
-                    thread::sleep(std::time::Duration::from_millis(10));
-                }
-                Err(error) => panic!("fifo write failed: {error}"),
-            }
-        }
-    });
     let now = prose::parse_timestamp("2026-11-28T01:00:00.000Z").unwrap();
     let report = prose::check(
         &fifo,
@@ -891,12 +852,6 @@ fn prose_facts_come_from_the_verified_read() {
         options(now),
     )
     .unwrap();
-    assert_eq!(report.verdict, "grounded");
-    let _ = go_tx.send(());
-    let drain = fifo.clone();
-    thread::spawn(move || {
-        let _ = fs::read(&drain);
-    });
-    writer.join().unwrap();
+    assert_eq!(report.verdict, "unverifiable");
     fs::remove_dir_all(&dir).unwrap();
 }

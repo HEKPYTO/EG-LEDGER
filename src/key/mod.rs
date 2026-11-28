@@ -214,7 +214,7 @@ impl PublicKey {
 fn open_no_follow(path: &Path) -> Result<File, KeyError> {
     OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .map_err(|_| KeyError::Io)
 }

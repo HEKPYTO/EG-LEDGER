@@ -35,7 +35,8 @@ escaped non-ASCII or divergent number formatting verify only in `pyjson`.
 
 A Merkle root alone never yields 0. A truncated tail against a pinned head
 yields 2. Unknown outcomes, unknown key ids, noncanonical whitespace, and
-wrong-mode logs yield 2.
+wrong-mode logs yield 2. Signatures are checked in parallel after chain replay;
+one failure invalidates the whole log.
 
 ## Invariants and TCB
 

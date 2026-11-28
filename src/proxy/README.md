@@ -24,8 +24,8 @@ the event loop.
   `tools/call` that fails full JSON parse is a protocol failure, not a
   pass-through: a lenient child must never execute an unrecorded call.
 - A deadline expiring emits `timeout`; a late response emits nothing.
-- Child exit starts a 1 s grace instead of crashing pending calls at once.
-  `ok`; calls still pending at stdout EOF or grace expiry emit `crash`.
+- Child exit starts a 1 s grace instead of crashing pending calls at once;
+  calls still pending at stdout EOF or grace expiry emit `crash`.
 - Client EOF closes the child's stdin and waits up to 1 s for in-flight
   replies. Calls still pending after the grace period emit `timeout`, since
   the child may still be healthy.
@@ -35,7 +35,8 @@ the event loop.
   thread join, so a grandchild inheriting stdout cannot hang the proxy.
 - `head_error()` is checked after every append. A stale head stops the proxy
   with internal error 70. A final signed head is written on clean and crash
-  shutdown.
+  shutdown. An append or expiry error is saved, the child group is killed, the
+  head write is still attempted, and the original error is returned.
 
 Exit codes: 0 clean, 2 protocol, frame, or proxy usage failure, 70 internal.
 The key's public half is checked against the pinned public key before start.

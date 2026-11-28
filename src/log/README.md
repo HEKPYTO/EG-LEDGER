@@ -7,8 +7,9 @@ Append-only receipt storage for the ledger writer.
 - `LogWriter::new` takes `try_lock_exclusive` on the log and holds the lock for
   the writer's lifetime. A second writer fails with `Locked`. There is no
   per-append lock.
-- The writer refuses a non-empty log (`ExistingLog`), a symlink, and an
-  existing file with any group or world permission bit (`UnsafePermissions`).
+- The writer refuses a non-empty log (`ExistingLog`), a symlink or other
+  non-regular file including a FIFO, and an existing file with any group or
+  world permission bit (`UnsafePermissions`).
 - Each append prepares a signed receipt and its commitment, checks the
   canonical line length against 1 MiB (`MAX_LINE_BYTES`), writes one line with
   `O_APPEND`, and only then commits sequence, chain, and tree state. Preparation

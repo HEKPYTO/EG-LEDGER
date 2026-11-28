@@ -8,7 +8,7 @@ use eg_ledger::merkle::{self, Tree, TreeHead};
 use eg_ledger::receipt::{
     CallInfo, Receipt, ReceiptError, TargetPreview, args_digest, chain_hash, path_digest, validate,
 };
-use eg_ledger::verify::VerifyStatus;
+use eg_ledger::verify::{VerifyStatus, verify_log};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::ffi::CString;
@@ -560,6 +560,20 @@ fn log_refuses_fifo_and_private_key_refuses_oversize() {
         LogWriter::new(&fifo, &fixture.head_path, 2, fixture.key.clone(), "s1"),
         Err(LogError::UnsafePermissions)
     ));
+    assert!(matches!(
+        KeyPair::load(&fifo),
+        Err(KeyError::UnsafePermissions)
+    ));
+    assert!(matches!(
+        PublicKey::load(&fifo),
+        Err(KeyError::UnsafePermissions)
+    ));
+    assert_eq!(
+        verify_log(&fifo, &fixture.pub_path, None, Canon::Jcs)
+            .unwrap()
+            .status,
+        VerifyStatus::Invalid
+    );
 
     let oversized = fixture.dir.join("oversized-key.json");
     fs::write(&oversized, vec![b'x'; (1 << 20) + 1]).unwrap();
