@@ -1,14 +1,17 @@
 use crate::canon::Canon;
+use crate::frame::DEFAULT_FRAME_CAP;
 use crate::hook;
 use crate::key::KeyPair;
 use crate::prose::{self, Mode, Options};
+use crate::proxy::{self, Options as ProxyOptions};
 use crate::verify::{exit_code, verify_log};
 use clap::{Parser, Subcommand, ValueEnum};
+use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Parser)]
 #[command(name = "eg", version, about = "Receipt ledger and verifier")]
@@ -54,6 +57,24 @@ pub enum Command {
         key: PathBuf,
         #[arg(long)]
         pubkey: PathBuf,
+    },
+    Proxy {
+        #[arg(long)]
+        log: PathBuf,
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        pubkey: PathBuf,
+        #[arg(long)]
+        head: PathBuf,
+        #[arg(long, default_value_t = 256)]
+        head_every: u64,
+        #[arg(long, default_value_t = 30_000)]
+        timeout_ms: u64,
+        #[arg(long, default_value_t = DEFAULT_FRAME_CAP)]
+        frame_cap: usize,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 1..)]
+        cmd: Vec<OsString>,
     },
     Verify {
         log: PathBuf,
@@ -115,12 +136,17 @@ pub enum HookCommand {
 }
 
 pub fn run() -> ExitCode {
+    let proxy_usage = std::env::args_os().skip(1).any(|arg| arg == "proxy");
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => {
             if error.use_stderr() {
                 eprintln!("{error}");
-                return ExitCode::from(64);
+                return if proxy_usage {
+                    ExitCode::from(2)
+                } else {
+                    ExitCode::from(64)
+                };
             }
             println!("{error}");
             return ExitCode::SUCCESS;
@@ -132,6 +158,31 @@ pub fn run() -> ExitCode {
             Err(error) => {
                 eprintln!("eg: {error}");
                 ExitCode::from(70)
+            }
+        },
+        Command::Proxy {
+            log,
+            key,
+            pubkey,
+            head,
+            head_every,
+            timeout_ms,
+            frame_cap,
+            cmd,
+        } => match proxy::run(ProxyOptions {
+            log: &log,
+            key: &key,
+            pubkey: &pubkey,
+            head: &head,
+            head_every,
+            timeout: Duration::from_millis(timeout_ms),
+            frame_cap,
+            command: &cmd,
+        }) {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("eg proxy: {error}");
+                ExitCode::from(proxy::exit_code(error))
             }
         },
         Command::Verify {

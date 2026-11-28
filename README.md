@@ -33,6 +33,8 @@ truncation is detectable only against a pinned signed tree head.
 ```sh
 cargo test
 eg keygen --key key.json --pubkey pub.json
+eg proxy --log receipts.jsonl --key key.json --pubkey pub.json --head head.json \
+  -- npx -y @modelcontextprotocol/server-filesystem .
 eg verify receipts.jsonl --pubkey pub.json --head head.json
 eg verify python.jsonl --pubkey pub.json --head head.json --canon pyjson
 eg prose check --log receipts.jsonl --pubkey pub.json --head head.json \
@@ -40,8 +42,13 @@ eg prose check --log receipts.jsonl --pubkey pub.json --head head.json \
 eg hook stop --mode warn < hook-event.json
 ```
 
+`eg proxy` defaults to a signed head every 256 receipts, a 30 s per-call
+timeout, and a 16 MiB newline frame cap. It refuses to start when the key's
+public half does not match the pinned pubkey or when the log is not empty.
+
 `eg verify` exits 0 with a matching signed head, 1 when the head is missing,
-2 on tampered input. Proxy and memory subcommands arrive with later phases;
+2 on tampered input. `eg proxy` exits 0 on clean or crash shutdown, 2 on
+protocol, frame, or proxy usage failure, and 70 on internal failure.
 `eg prose check` and `eg hook stop` are available now. The canonicalization
 library is usable now:
 
@@ -71,6 +78,10 @@ python3 tools/gen_canon_vectors.py
 - `src/cli/README.md` — `eg` commands and exit codes.
 - `src/prose/README.md` — symbolic gate, verdicts, local calibration.
 - `src/hook/README.md` — host JSON schema and Stop decision output.
+- `src/frame/README.md` — newline framing and the byte cap.
+- `src/env/README.md` — child environment scrub rules.
+- `src/classify/README.md` — JSON-RPC request and response classification.
+- `src/proxy/README.md` — relay, correlation, timeouts, and shutdown.
 
 ## License
 

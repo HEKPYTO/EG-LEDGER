@@ -1,9 +1,13 @@
 pub mod canon;
+pub mod classify;
 pub mod cli;
+pub mod env;
+pub mod frame;
 pub mod hook;
 pub mod key;
 pub mod log;
 pub mod merkle;
 pub mod prose;
+pub mod proxy;
 pub mod receipt;
 pub mod verify;
