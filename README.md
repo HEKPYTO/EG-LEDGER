@@ -112,8 +112,8 @@ calibration, not a live-traffic FPR claim.
 
 Each log line is canonical JSON. The receipt body (everything except `sig`) is
 hashed as an RFC 6962 leaf. Leaves are chained with the previous chain hash and
-committed to a Merkle tree. The tree head contains the session, sequence
-number, root, chain, and size, and is signed with Ed25519. The verifier checks:
+committed to a Merkle tree. The tree head contains the tree size and Merkle
+root and is signed with Ed25519. The verifier checks:
 
 1. Line canonicality, schema fields, and the four-state result.
 2. Chain order, session, sequence number, and previous hash.
@@ -134,8 +134,8 @@ response never becomes `ok`.
   and status fields remain plaintext for verification.
 - A writable head file is not an out-of-band pin. An attacker who can replace
   both the log and the head with an earlier valid pair defeats truncation
-  detection. Pin the head's size, root, and chain hash externally, or publish
-  the head where the log writer cannot rewrite it.
+  detection. Pin the head's size and root externally, or publish the head
+  where the log writer cannot rewrite it.
 - Same-UID processes that can rewrite the binary or both files are outside the
   TCB. The key policy protects against child servers and accidental disclosure,
   not a compromised host account.

@@ -1,7 +1,7 @@
 EG-LEDGER v0.1 gate evidence
 Date: 2026-11-28
-Commit: d2756c4 (main)
-Host: macOS arm64, Rust stable 1.100.0, 8 cores
+Commit: d2756c4 (code)
+Host: macOS arm64, 8 cores; tested with Rust 1.89.0 (CI pin) and 1.100.0
 
 Commands and results
 --------------------
@@ -44,6 +44,14 @@ Release
 cargo build --release --locked
   exit 0
   target/release/eg: 1.5 MiB
+
+Rust 1.89.0 (CI pin)
+  rustup run 1.89.0 cargo test --locked: exit 0, 10 suites green
+  rustup run 1.89.0 cargo clippy --locked --all-targets -- -D warnings: exit 0
+
+CI vector drift gate
+  python3 tools/gen_canon_vectors.py
+  git diff --exit-code -- tests/vectors/canon: exit 0
 
 Docs and hygiene
 ----------------

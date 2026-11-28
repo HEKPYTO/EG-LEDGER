@@ -15,6 +15,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
+          toolchain: 1.89.0
           components: rustfmt, clippy
       - name: Format
         run: cargo fmt --check
@@ -25,7 +26,9 @@ jobs:
       - name: Release build
         run: cargo build --release --locked
       - name: Vector diff
-        run: python3 tools/gen_canon_vectors.py
+        run: |
+          python3 tools/gen_canon_vectors.py
+          git diff --exit-code -- tests/vectors/canon
       - name: Markdown gate
         run: |
           bad=0
