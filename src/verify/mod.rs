@@ -1,0 +1,193 @@
+use crate::canon::{Canon, canonicalize};
+use crate::key::PublicKey;
+use crate::log::MAX_LINE_BYTES;
+use crate::merkle::{TreeHead, empty_root};
+use crate::receipt::{LedgerState, Receipt};
+use std::error::Error;
+use std::fmt;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyStatus {
+    Verified,
+    Unverified,
+    Invalid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifyReport {
+    pub status: VerifyStatus,
+    pub reason: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifyError {
+    Io,
+}
+
+impl fmt::Display for VerifyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("verification I/O failed")
+    }
+}
+
+impl Error for VerifyError {}
+
+pub fn verify_log(
+    log_path: &Path,
+    pubkey_path: &Path,
+    head_path: Option<&Path>,
+    mode: Canon,
+) -> Result<VerifyReport, VerifyError> {
+    let public = match PublicKey::load(pubkey_path) {
+        Ok(public) => public,
+        Err(_) => return Ok(invalid("invalid public key file")),
+    };
+    let file = File::open(log_path).map_err(|_| VerifyError::Io)?;
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    let mut state: Option<LedgerState> = None;
+
+    loop {
+        line.clear();
+        match read_line(&mut reader, &mut line)? {
+            LineRead::Line => {}
+            LineRead::Eof => break,
+            LineRead::TooLarge => return Ok(invalid("oversized log line")),
+            LineRead::Truncated => return Ok(invalid("unterminated log line")),
+        }
+        let canonical = match canonicalize(&line, mode) {
+            Ok(bytes) => bytes,
+            Err(_) => return Ok(invalid("invalid canonical JSON")),
+        };
+        if canonical != line {
+            return Ok(invalid("noncanonical log line"));
+        }
+        let receipt: Receipt = match serde_json::from_slice(&line) {
+            Ok(receipt) => receipt,
+            Err(_) => return Ok(invalid("invalid receipt")),
+        };
+        let ledger =
+            state.get_or_insert_with(|| LedgerState::new_with_canon(receipt.session.clone(), mode));
+        if ledger.verify(&receipt, &public).is_err() {
+            return Ok(invalid("receipt verification failed"));
+        }
+    }
+
+    match (state, head_path) {
+        (None, None) => Ok(unverified("missing signed tree head")),
+        (None, Some(path)) => check_head(path, &public, 0, empty_root(), mode),
+        (Some(_), None) => Ok(unverified("missing signed tree head")),
+        (Some(ledger), Some(path)) => check_head(path, &public, ledger.seq, ledger.root(), mode),
+    }
+}
+
+enum LineRead {
+    Line,
+    Eof,
+    TooLarge,
+    Truncated,
+}
+
+fn read_line(reader: &mut BufReader<File>, line: &mut Vec<u8>) -> Result<LineRead, VerifyError> {
+    loop {
+        let available = reader.fill_buf().map_err(|_| VerifyError::Io)?;
+        if available.is_empty() {
+            return Ok(if line.is_empty() {
+                LineRead::Eof
+            } else {
+                LineRead::Truncated
+            });
+        }
+        match available.iter().position(|byte| *byte == b'\n') {
+            Some(position) => {
+                if line.len() + position + 1 > MAX_LINE_BYTES {
+                    return Ok(LineRead::TooLarge);
+                }
+                line.extend_from_slice(&available[..position + 1]);
+                reader.consume(position + 1);
+                line.pop();
+                return Ok(LineRead::Line);
+            }
+            None => {
+                if line.len() + available.len() >= MAX_LINE_BYTES {
+                    return Ok(LineRead::TooLarge);
+                }
+                line.extend_from_slice(available);
+                let length = available.len();
+                reader.consume(length);
+            }
+        }
+    }
+}
+
+fn check_head(
+    path: &Path,
+    public: &PublicKey,
+    size: u64,
+    root: [u8; 32],
+    mode: Canon,
+) -> Result<VerifyReport, VerifyError> {
+    let bytes = match read_bounded(path) {
+        Ok(bytes) => bytes,
+        Err(()) => return Ok(invalid("invalid tree head")),
+    };
+    let canonical = match canonicalize(&bytes, mode) {
+        Ok(bytes) => bytes,
+        Err(_) => return Ok(invalid("invalid tree head")),
+    };
+    if canonical != bytes {
+        return Ok(invalid("noncanonical tree head"));
+    }
+    let head: TreeHead = match serde_json::from_slice(&bytes) {
+        Ok(head) => head,
+        Err(_) => return Ok(invalid("invalid tree head")),
+    };
+    if head.verify(public, mode).is_err() {
+        return Ok(invalid("invalid tree head signature"));
+    }
+    if head.size != size || head.root != hex::encode(root) {
+        return Ok(invalid("tree head mismatch"));
+    }
+    Ok(VerifyReport {
+        status: VerifyStatus::Verified,
+        reason: None,
+    })
+}
+
+fn invalid(reason: &'static str) -> VerifyReport {
+    VerifyReport {
+        status: VerifyStatus::Invalid,
+        reason: Some(reason),
+    }
+}
+
+fn unverified(reason: &'static str) -> VerifyReport {
+    VerifyReport {
+        status: VerifyStatus::Unverified,
+        reason: Some(reason),
+    }
+}
+
+pub fn exit_code(report: &VerifyReport) -> u8 {
+    match report.status {
+        VerifyStatus::Verified => 0,
+        VerifyStatus::Unverified => 1,
+        VerifyStatus::Invalid => 2,
+    }
+}
+
+fn read_bounded(path: &Path) -> Result<Vec<u8>, ()> {
+    let file = File::open(path).map_err(|_| ())?;
+    let mut bytes = Vec::new();
+    let length = file
+        .take((MAX_LINE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ())?;
+    if length > MAX_LINE_BYTES {
+        return Err(());
+    }
+    Ok(bytes)
+}

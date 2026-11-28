@@ -32,11 +32,14 @@ truncation is detectable only against a pinned signed tree head.
 
 ```sh
 cargo test
-python3 tools/gen_canon_vectors.py
+eg keygen --key key.json --pubkey pub.json
+eg verify receipts.jsonl --pubkey pub.json --head head.json
+eg verify python.jsonl --pubkey pub.json --head head.json --canon pyjson
 ```
 
-The binary is `eg`. Proxy, verify, and hook subcommands arrive with their
-phases; the canonicalization library is usable now:
+`eg verify` exits 0 with a matching signed head, 1 when the head is missing,
+2 on tampered input. Proxy, hook, and memory subcommands arrive with later
+phases. The canonicalization library is usable now:
 
 ```rust
 use eg_ledger::canon::{Canon, canonicalize};
@@ -56,6 +59,12 @@ python3 tools/gen_canon_vectors.py
 ## Documentation
 
 - `src/canon/README.md` — canonicalization contract, modes, rejection rules.
+- `src/receipt/README.md` — `egr/1` schema, canonical body, signing.
+- `src/merkle/README.md` — RFC 6962 leaves, proofs, signed tree head.
+- `src/verify/README.md` — replay rules and exit codes.
+- `src/key/README.md` — key files, permissions, zeroization, key pinning.
+- `src/log/README.md` — JSONL append and atomic head writes.
+- `src/cli/README.md` — `eg` commands and exit codes.
 
 ## License
 
