@@ -224,6 +224,7 @@ dependencies = [
  "ed25519-dalek",
  "fs2",
  "hex",
+ "libc",
  "rand_core",
  "serde",
  "serde_json",

@@ -41,47 +41,59 @@ pub fn verify_log(
     head_path: Option<&Path>,
     mode: Canon,
 ) -> Result<VerifyReport, VerifyError> {
+    Ok(verify_log_receipts(log_path, pubkey_path, head_path, mode)?.0)
+}
+
+pub fn verify_log_receipts(
+    log_path: &Path,
+    pubkey_path: &Path,
+    head_path: Option<&Path>,
+    mode: Canon,
+) -> Result<(VerifyReport, Vec<Receipt>), VerifyError> {
     let public = match PublicKey::load(pubkey_path) {
         Ok(public) => public,
-        Err(_) => return Ok(invalid("invalid public key file")),
+        Err(_) => return Ok((invalid("invalid public key file"), Vec::new())),
     };
     let file = File::open(log_path).map_err(|_| VerifyError::Io)?;
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
     let mut state: Option<LedgerState> = None;
+    let mut receipts = Vec::new();
 
     loop {
         line.clear();
         match read_line(&mut reader, &mut line)? {
             LineRead::Line => {}
             LineRead::Eof => break,
-            LineRead::TooLarge => return Ok(invalid("oversized log line")),
-            LineRead::Truncated => return Ok(invalid("unterminated log line")),
+            LineRead::TooLarge => return Ok((invalid("oversized log line"), Vec::new())),
+            LineRead::Truncated => return Ok((invalid("unterminated log line"), Vec::new())),
         }
         let canonical = match canonicalize(&line, mode) {
             Ok(bytes) => bytes,
-            Err(_) => return Ok(invalid("invalid canonical JSON")),
+            Err(_) => return Ok((invalid("invalid canonical JSON"), Vec::new())),
         };
         if canonical != line {
-            return Ok(invalid("noncanonical log line"));
+            return Ok((invalid("noncanonical log line"), Vec::new()));
         }
         let receipt: Receipt = match serde_json::from_slice(&line) {
             Ok(receipt) => receipt,
-            Err(_) => return Ok(invalid("invalid receipt")),
+            Err(_) => return Ok((invalid("invalid receipt"), Vec::new())),
         };
         let ledger =
             state.get_or_insert_with(|| LedgerState::new_with_canon(receipt.session.clone(), mode));
         if ledger.verify(&receipt, &public).is_err() {
-            return Ok(invalid("receipt verification failed"));
+            return Ok((invalid("receipt verification failed"), Vec::new()));
         }
+        receipts.push(receipt);
     }
 
-    match (state, head_path) {
-        (None, None) => Ok(unverified("missing signed tree head")),
-        (None, Some(path)) => check_head(path, &public, 0, empty_root(), mode),
-        (Some(_), None) => Ok(unverified("missing signed tree head")),
-        (Some(ledger), Some(path)) => check_head(path, &public, ledger.seq, ledger.root(), mode),
-    }
+    let report = match (state, head_path) {
+        (None, None) => unverified("missing signed tree head"),
+        (None, Some(path)) => check_head(path, &public, 0, empty_root(), mode)?,
+        (Some(_), None) => unverified("missing signed tree head"),
+        (Some(ledger), Some(path)) => check_head(path, &public, ledger.seq, ledger.root(), mode)?,
+    };
+    Ok((report, receipts))
 }
 
 enum LineRead {

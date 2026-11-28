@@ -1,11 +1,10 @@
 use crate::canon::{Canon, canonicalize};
 use crate::receipt::{Receipt, path_digest};
-use crate::verify::{VerifyStatus, verify_log};
+use crate::verify::{VerifyStatus, verify_log_receipts};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::error::Error;
 use std::fmt;
-use std::fs;
 use std::path::Path;
 
 pub const DEFAULT_MAX_AGE_SECS: u64 = 600;
@@ -142,6 +141,14 @@ const STEMS: [(&str, &[&str]); 6] = [
             "editing",
             "updated",
             "updates",
+            "modify",
+            "modified",
+            "modifies",
+            "modifying",
+            "change",
+            "changed",
+            "changes",
+            "changing",
         ],
     ),
     (
@@ -255,14 +262,15 @@ pub fn check(
     session: Option<&str>,
     options: Options,
 ) -> Result<Report, ProseError> {
-    let verified = verify_log(log, pubkey, head, options.canon).map_err(|_| ProseError::Io)?;
+    let (verified, receipts) =
+        verify_log_receipts(log, pubkey, head, options.canon).map_err(|_| ProseError::Io)?;
     if verified.status != VerifyStatus::Verified {
         return Ok(unverifiable_report(
             options.mode,
             verified.reason.unwrap_or("proof not verified"),
         ));
     }
-    let facts = load_facts(log, options.canon)?;
+    let facts = facts_from_receipts(&receipts);
     let expected = session
         .map(str::to_string)
         .or_else(|| facts.first().map(|fact| fact.session.clone()))
@@ -270,6 +278,11 @@ pub fn check(
     let masked = mask_nonassertive(reply);
     let mut claims = extract_claims(reply, &masked);
     for claim in &mut claims {
+        if claim.target.is_empty() {
+            claim.verdict = "unverifiable".into();
+            claim.reason = "claim target unavailable".into();
+            continue;
+        }
         let candidates: Vec<&Fact> = facts
             .iter()
             .filter(|fact| {
@@ -405,39 +418,33 @@ fn retry_text(verdict: &str, spans: &[[usize; 2]]) -> String {
     }
 }
 
-fn load_facts(log: &Path, mode: Canon) -> Result<Vec<Fact>, ProseError> {
-    let raw = fs::read(log).map_err(|_| ProseError::Io)?;
-    let mut facts = Vec::new();
-    for line in raw.split(|byte| *byte == b'\n') {
-        if line.is_empty() {
-            continue;
-        }
-        let canonical = canonicalize(line, mode).map_err(|_| ProseError::Encoding)?;
-        let receipt: Receipt =
-            serde_json::from_slice(&canonical).map_err(|_| ProseError::Encoding)?;
-        let targets = match &receipt.call.args {
-            Some(args) => targets_from_args(args),
-            None => receipt
-                .call
-                .targets
-                .iter()
-                .map(|preview| FactTarget {
-                    name: preview.name.clone(),
-                    path_sha256: preview.path_sha256.clone(),
-                    full_path: false,
-                })
-                .collect(),
-        };
-        facts.push(Fact {
-            tool: receipt.tool.name,
-            targets,
-            session: receipt.session,
-            ts: receipt.ts,
-            outcome: receipt.exec.outcome,
-            seq: receipt.seq,
-        });
-    }
-    Ok(facts)
+fn facts_from_receipts(receipts: &[Receipt]) -> Vec<Fact> {
+    receipts
+        .iter()
+        .map(|receipt| {
+            let targets = match &receipt.call.args {
+                Some(args) => targets_from_args(args),
+                None => receipt
+                    .call
+                    .targets
+                    .iter()
+                    .map(|preview| FactTarget {
+                        name: preview.name.clone(),
+                        path_sha256: preview.path_sha256.clone(),
+                        full_path: false,
+                    })
+                    .collect(),
+            };
+            Fact {
+                tool: receipt.tool.name.clone(),
+                targets,
+                session: receipt.session.clone(),
+                ts: receipt.ts.clone(),
+                outcome: receipt.exec.outcome.clone(),
+                seq: receipt.seq,
+            }
+        })
+        .collect()
 }
 
 fn targets_from_args(args: &Value) -> Vec<FactTarget> {
@@ -469,7 +476,7 @@ fn find_undisclosed(facts: &[Fact], session: &str, masked: &str) -> Vec<Undisclo
         .iter()
         .filter(|fact| {
             fact.session == session
-                && fact.outcome != "not_executed"
+                && fact.outcome == "ok"
                 && STEMS.iter().any(|(stem, _)| tool_matches(stem, &fact.tool))
         })
         .filter(|fact| {
@@ -506,12 +513,21 @@ fn mask_nonassertive(reply: &str) -> String {
     let lower = lower_ascii(&masked);
     let mut bytes = masked.into_bytes();
     for (start, end) in clause_ranges(&lower) {
-        if MASK_MARKERS
+        let action = STEMS
+            .iter()
+            .filter_map(|(_, aliases)| {
+                find_earliest(&lower, aliases, start, end).map(|(found, _)| found)
+            })
+            .min();
+        let masked = MASK_MARKERS
             .iter()
             .chain(FUTURE_MARKERS.iter())
             .chain(REPORTED_MARKERS.iter())
-            .any(|marker| lower[start..end].contains(marker))
-        {
+            .any(|marker| {
+                find_token(&lower, marker.trim(), start)
+                    .is_some_and(|(found, _)| found < end && action.is_none_or(|at| found < at))
+            });
+        if masked {
             blank(&mut bytes, start, end);
         }
     }
@@ -587,22 +603,33 @@ fn clause_ranges(text: &str) -> Vec<(usize, usize)> {
 }
 
 fn extract_claims(reply: &str, masked: &str) -> Vec<Claim> {
-    let mut claims = Vec::new();
-    for (start, end) in clause_ranges(masked) {
+    let mut claims: Vec<Claim> = Vec::new();
+    for (start, clause_end) in clause_ranges(masked) {
         for (stem, aliases) in STEMS {
-            if let Some((found, alias_end)) = find_earliest(masked, aliases, start, end)
-                && let Some((target, _, target_end)) = extract_target(masked, alias_end)
-                && target_end <= end
-                && found < target_end
+            let mut cursor = start;
+            while let Some((found, alias_end)) = find_earliest(masked, aliases, cursor, clause_end)
             {
-                claims.push(Claim {
-                    text: reply[found..target_end].to_string(),
-                    stem: stem.to_string(),
-                    target,
-                    verdict: String::new(),
-                    span: [found, target_end],
-                    reason: String::new(),
+                let (target, target_end) = match extract_target(masked, alias_end) {
+                    Some((target, _, end)) if end <= clause_end && found < end => (target, end),
+                    _ => (String::new(), alias_end),
+                };
+                let targeted = claims.iter().any(|claim| {
+                    claim.stem.as_str() == stem
+                        && claim.span[0] >= start
+                        && claim.span[0] < clause_end
+                        && !claim.target.is_empty()
                 });
+                if !target.is_empty() || !targeted {
+                    claims.push(Claim {
+                        text: reply[found..target_end].to_string(),
+                        stem: stem.to_string(),
+                        target,
+                        verdict: String::new(),
+                        span: [found, target_end],
+                        reason: String::new(),
+                    });
+                }
+                cursor = alias_end;
             }
         }
     }

@@ -250,6 +250,9 @@ pub fn validate(receipt: &Receipt, mode: Canon) -> Result<(), ReceiptError> {
     {
         return Err(ReceiptError::InvalidField);
     }
+    if receipt.call.redacted == receipt.call.args.is_some() {
+        return Err(ReceiptError::InvalidField);
+    }
     if !valid_targets(&receipt.call.targets) {
         return Err(ReceiptError::InvalidField);
     }
@@ -460,5 +463,64 @@ impl LedgerState {
 
     pub fn root(&self) -> Hash {
         self.tree.root()
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canon::Canon;
+    use crate::key::KeyPair;
+    use serde_json::json;
+
+    fn signed_receipt() -> Receipt {
+        let mut ledger = LedgerState::new_with_canon("s1", Canon::Jcs);
+        let args = json!({"path":"notes.txt"});
+        let input = ReceiptInput {
+            ts: "2026-11-28T00:00:00.000Z".into(),
+            server: ServerInfo {
+                name: "fs".into(),
+                cmd_sha256: "00".repeat(32),
+            },
+            tool: ToolInfo {
+                name: "write_file".into(),
+                schema_sha256: "00".repeat(32),
+            },
+            call: CallInfo::redacted("1", &args, Vec::new(), Canon::Jcs).unwrap(),
+            exec: ExecInfo {
+                dispatched: true,
+                outcome: "ok".into(),
+                error_code: String::new(),
+            },
+            result: ResultInfo {
+                is_error: false,
+                output_sha256: "00".repeat(32),
+                bytes: 0,
+                redacted: true,
+            },
+        };
+        ledger.append(input, &KeyPair::generate()).unwrap()
+    }
+
+    #[test]
+    fn call_redaction_and_args_stay_consistent() {
+        let mut receipt = signed_receipt();
+        assert_eq!(validate(&receipt, Canon::Jcs), Ok(()));
+        receipt.call.redacted = false;
+        assert_eq!(
+            validate(&receipt, Canon::Jcs),
+            Err(ReceiptError::InvalidField)
+        );
+
+        let mut receipt = signed_receipt();
+        receipt.call.redacted = false;
+        receipt.call.args = Some(json!({"path":"notes.txt"}));
+        receipt.call.args_sha256 =
+            args_digest(receipt.call.args.as_ref().unwrap(), Canon::Jcs).unwrap();
+        assert_eq!(validate(&receipt, Canon::Jcs), Ok(()));
+        receipt.call.redacted = true;
+        assert_eq!(
+            validate(&receipt, Canon::Jcs),
+            Err(ReceiptError::InvalidField)
+        );
     }
 }

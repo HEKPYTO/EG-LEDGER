@@ -2,6 +2,7 @@ use crate::canon::Canon;
 use crate::frame::DEFAULT_FRAME_CAP;
 use crate::hook;
 use crate::key::KeyPair;
+use crate::log::DEFAULT_HEAD_INTERVAL;
 use crate::prose::{self, Mode, Options};
 use crate::proxy::{self, Options as ProxyOptions};
 use crate::python::{Expectations, verify_python_log};
@@ -68,7 +69,7 @@ pub enum Command {
         pubkey: PathBuf,
         #[arg(long)]
         head: PathBuf,
-        #[arg(long, default_value_t = 256)]
+        #[arg(long, default_value_t = DEFAULT_HEAD_INTERVAL)]
         head_every: u64,
         #[arg(long, default_value_t = 30_000)]
         timeout_ms: u64,
@@ -401,5 +402,22 @@ fn read_reply(value: &str) -> Result<String, u8> {
         }
     } else {
         Ok(value.to_string())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxy_head_interval_uses_the_shared_default() {
+        let cli = Cli::try_parse_from([
+            "eg", "proxy", "--log", "log", "--key", "key", "--pubkey", "pub", "--head", "head",
+            "--", "server",
+        ])
+        .unwrap();
+        let Command::Proxy { head_every, .. } = cli.command else {
+            panic!("expected proxy command");
+        };
+        assert_eq!(head_every, crate::log::DEFAULT_HEAD_INTERVAL);
     }
 }

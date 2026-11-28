@@ -33,3 +33,8 @@ Durability relies on OS append, advisory file locking, and `fsync`. Atomicity
 of the head relies on same-filesystem `rename`. The writer holds the signing
 key from `key`, and inherits its file-permission and zeroization policy. The
 verifier never uses this module to read logs.
+The log path is opened with `O_NOFOLLOW` and re-checked through the descriptor.
+A failed append poisons the writer: later appends fail closed even if the file
+is replaced. A writable head path is not an out-of-band pin: its owner can
+rollback or rewrite it. The owner must pin size, root, and chain externally
+for a completeness claim.

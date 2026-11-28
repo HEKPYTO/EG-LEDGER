@@ -49,6 +49,7 @@ pub struct LogWriter {
     state: LedgerState,
     key: KeyPair,
     head_error: Option<LogError>,
+    poisoned: bool,
 }
 
 impl LogWriter {
@@ -86,6 +87,7 @@ impl LogWriter {
             .append(true)
             .read(true)
             .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(log_path)
             .map_err(|_| LogError::Io)?;
         let metadata = file.metadata().map_err(|_| LogError::Io)?;
@@ -104,10 +106,14 @@ impl LogWriter {
             state: LedgerState::new_with_canon(session, mode),
             key,
             head_error: None,
+            poisoned: false,
         })
     }
 
     pub fn append(&mut self, input: ReceiptInput) -> Result<Receipt, LogError> {
+        if self.poisoned {
+            return Err(LogError::Io);
+        }
         let prepared = self
             .state
             .prepare(input, &self.key)
@@ -120,7 +126,10 @@ impl LogWriter {
         if line.len() > MAX_LINE_BYTES {
             return Err(LogError::FrameTooLarge);
         }
-        self.file.write_all(&line).map_err(|_| LogError::Io)?;
+        if self.file.write_all(&line).is_err() {
+            self.poisoned = true;
+            return Err(LogError::Io);
+        }
         self.state.commit(prepared.commitment);
         self.count += 1;
         if self.interval > 0 && self.count.is_multiple_of(self.interval) {
@@ -192,5 +201,71 @@ impl LogWriter {
 impl Drop for LogWriter {
     fn drop(&mut self) {
         let _ = self.file.unlock();
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::receipt::{CallInfo, ExecInfo, ReceiptInput, ResultInfo, ServerInfo, ToolInfo};
+    use serde_json::json;
+
+    fn input() -> ReceiptInput {
+        let args = json!({"path":"notes.txt"});
+        ReceiptInput {
+            ts: "2026-11-28T00:00:00.000Z".into(),
+            server: ServerInfo {
+                name: "fs".into(),
+                cmd_sha256: "00".repeat(32),
+            },
+            tool: ToolInfo {
+                name: "write_file".into(),
+                schema_sha256: "00".repeat(32),
+            },
+            call: CallInfo::redacted("1", &args, Vec::new(), Canon::Jcs).unwrap(),
+            exec: ExecInfo {
+                dispatched: true,
+                outcome: "ok".into(),
+                error_code: String::new(),
+            },
+            result: ResultInfo {
+                is_error: false,
+                output_sha256: "00".repeat(32),
+                bytes: 0,
+                redacted: true,
+            },
+        }
+    }
+
+    #[test]
+    fn failed_write_poisons_the_writer() {
+        let dir = std::env::temp_dir();
+        let bad = File::open(&dir).unwrap();
+        let mut writer = LogWriter {
+            file: bad,
+            head_path: dir.join("poison-head.json"),
+            interval: 0,
+            count: 0,
+            state: LedgerState::new_with_canon("s1", Canon::Jcs),
+            key: KeyPair::generate(),
+            head_error: None,
+            poisoned: false,
+        };
+        assert!(writer.append(input()).is_err());
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let recovered = dir.join(format!("eg-poison-{stamp}.jsonl"));
+        writer.file = OpenOptions::new()
+            .create_new(true)
+            .append(true)
+            .read(true)
+            .mode(0o600)
+            .open(&recovered)
+            .unwrap();
+        assert!(matches!(writer.append(input()), Err(LogError::Io)));
+        assert_eq!(writer.seq(), 0);
+        drop(writer);
+        fs::remove_file(recovered).unwrap();
     }
 }

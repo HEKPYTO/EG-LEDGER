@@ -77,6 +77,29 @@ pub fn parse_request(frame: &[u8]) -> RequestKind {
 pub fn classify_response(frame: &[u8]) -> Option<Verdict> {
     let value: Value = serde_json::from_slice(frame).ok()?;
     let object = value.as_object()?;
+    if object.contains_key("method") {
+        return None;
+    }
+    if let Some(error) = object.get("error") {
+        let code = error
+            .as_object()
+            .and_then(|error| error.get("code"))
+            .and_then(Value::as_i64);
+        let not_executed = matches!(code, Some(-32700 | -32600 | -32601 | -32602));
+        let (output_sha256, bytes) = output_digest(Some(error))?;
+        return Some(Verdict {
+            outcome: if not_executed {
+                "not_executed"
+            } else {
+                "error"
+            },
+            dispatched: !not_executed,
+            is_error: !not_executed,
+            error_code: code.map(|code| code.to_string()).unwrap_or_default(),
+            output_sha256,
+            bytes,
+        });
+    }
     if let Some(result) = object.get("result") {
         let is_error = match result.as_object().and_then(|result| result.get("isError")) {
             Some(Value::Bool(value)) => *value,
@@ -104,29 +127,6 @@ pub fn classify_response(frame: &[u8]) -> Option<Verdict> {
                 bytes,
             }
         });
-    }
-    if let Some(error) = object.get("error") {
-        let code = error
-            .as_object()
-            .and_then(|error| error.get("code"))
-            .and_then(Value::as_i64);
-        let not_executed = matches!(code, Some(-32700 | -32600 | -32601 | -32602));
-        let (output_sha256, bytes) = output_digest(Some(error))?;
-        return Some(Verdict {
-            outcome: if not_executed {
-                "not_executed"
-            } else {
-                "error"
-            },
-            dispatched: !not_executed,
-            is_error: !not_executed,
-            error_code: code.map(|code| code.to_string()).unwrap_or_default(),
-            output_sha256,
-            bytes,
-        });
-    }
-    if object.contains_key("method") {
-        return None;
     }
     Some(error_verdict())
 }
@@ -298,5 +298,16 @@ mod tests {
             RequestKind::Other
         );
         assert_eq!(parse_request(b"garbage"), RequestKind::Other);
+    }
+    #[test]
+    fn server_requests_are_not_responses() {
+        let request = br#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"x"},"result":{"content":[]}}"#;
+        assert!(classify_response(request).is_none());
+        let mixed = br#"{"jsonrpc":"2.0","id":1,"result":{"content":[]},"error":{"code":-32601}}"#;
+        let verdict = classify_response(mixed).unwrap();
+        assert_eq!(verdict.outcome, "not_executed");
+        assert!(!verdict.dispatched);
+        assert!(!verdict.is_error);
+        assert_eq!(verdict.error_code, "-32601");
     }
 }

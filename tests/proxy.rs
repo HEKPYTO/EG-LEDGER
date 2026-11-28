@@ -1,6 +1,6 @@
 use eg_ledger::canon::{Canon, canonicalize};
 use eg_ledger::verify::{VerifyStatus, verify_log};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -289,7 +289,7 @@ fn child_crash_mid_call_gets_crash_receipt() {
 }
 
 #[test]
-fn client_eof_mid_call_is_a_crash() {
+fn client_eof_mid_call_gets_timeout_receipt() {
     let fixture = ProxyFixture::new("eof");
     let mut child = fixture.proxy(&[]).spawn().unwrap();
     let mut reader = BufReader::new(child.stdout.take().unwrap());
@@ -302,7 +302,7 @@ fn client_eof_mid_call_is_a_crash() {
     assert_eq!(wait_code(&mut child), Some(0));
     let receipts = fixture.receipts();
     assert_eq!(receipts.len(), 1);
-    assert_eq!(receipts[0]["exec"]["outcome"], "crash");
+    assert_eq!(receipts[0]["exec"]["outcome"], "timeout");
 }
 
 #[test]
@@ -538,4 +538,98 @@ fn redacted_target_preview_supports_prose_and_hides_full_path() {
         verdict("I wrote other/notes.txt with write_file."),
         "unverifiable"
     );
+}
+#[test]
+fn numeric_and_string_ids_get_separate_receipts() {
+    let fixture = ProxyFixture::new("typed-ids");
+    let mut child = fixture.proxy(&[]).spawn().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    tools_list(&fixture, &mut child, &mut reader);
+    send(
+        &mut child,
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"defer","arguments":{}}}"#,
+    );
+    send(
+        &mut child,
+        r#"{"jsonrpc":"2.0","id":"1","method":"tools/call","params":{"name":"honest","arguments":{}}}"#,
+    );
+    let first = read_reply(&mut reader);
+    let second = read_reply(&mut reader);
+    assert_eq!(first["id"], json!("1"));
+    assert_eq!(second["id"], json!(1));
+    drop(child.stdin.take());
+    assert_eq!(wait_code(&mut child), Some(0));
+    let receipts = fixture.receipts();
+    assert_eq!(receipts.len(), 2);
+    assert_eq!(receipts[0]["call"]["id"], "1");
+    assert_eq!(receipts[0]["tool"]["name"], "honest");
+    assert_eq!(receipts[1]["call"]["id"], "1");
+    assert_eq!(receipts[1]["tool"]["name"], "defer");
+    assert_eq!(receipts[1]["exec"]["outcome"], "ok");
+    let report = verify_log(
+        &fixture.log,
+        &fixture.pubkey,
+        Some(&fixture.head),
+        Canon::Jcs,
+    )
+    .unwrap();
+    assert_eq!(report.status, VerifyStatus::Verified);
+}
+
+#[test]
+fn frame_error_keeps_pending_call_in_signed_head() {
+    let fixture = ProxyFixture::new("frame-error-head");
+    let mut child = fixture.proxy(&["--frame-cap", "4096"]).spawn().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    tools_list(&fixture, &mut child, &mut reader);
+    send(
+        &mut child,
+        r#"{"jsonrpc":"2.0","id":60,"method":"tools/call","params":{"name":"slow","arguments":{"ms":5000}}}"#,
+    );
+    send(&mut child, &format!("{}\n", "x".repeat(8192)));
+    assert_eq!(wait_code(&mut child), Some(2));
+    let receipts = fixture.receipts();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0]["call"]["id"], "60");
+    assert_eq!(receipts[0]["exec"]["outcome"], "crash");
+    let report = verify_log(
+        &fixture.log,
+        &fixture.pubkey,
+        Some(&fixture.head),
+        Canon::Jcs,
+    )
+    .unwrap();
+    assert_eq!(report.status, VerifyStatus::Verified);
+}
+
+#[test]
+fn unparsable_request_with_tools_call_fails_closed() {
+    let fixture = ProxyFixture::new("parser-differential");
+    let mut child = fixture.proxy(&[]).spawn().unwrap();
+    send(
+        &mut child,
+        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"honest"}} trailing"#,
+    );
+    drop(child.stdin.take());
+    assert_eq!(wait_code(&mut child), Some(2));
+    assert!(fixture.receipts().is_empty());
+}
+
+#[test]
+fn grandchild_holding_stdout_cannot_hang_shutdown() {
+    let fixture = ProxyFixture::new("grandchild");
+    let mut child = fixture.proxy(&[]).spawn().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    tools_list(&fixture, &mut child, &mut reader);
+    send(
+        &mut child,
+        r#"{"jsonrpc":"2.0","id":61,"method":"tools/call","params":{"name":"orphan","arguments":{}}}"#,
+    );
+    let reply = read_reply(&mut reader);
+    assert_eq!(reply["id"], 61);
+    drop(child.stdin.take());
+    assert_eq!(wait_code_before(&mut child, 4), Some(0));
+    let receipts = fixture.receipts();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0]["exec"]["outcome"], "ok");
 }

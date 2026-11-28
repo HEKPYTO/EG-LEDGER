@@ -43,3 +43,6 @@ Verification derives every signed value from the log and never trusts stored
 roots, chain values, or digests. It performs no signing, spawns no process, and
 uses no network. Trust rests on the canonicalizers, `sha2`, `ed25519-dalek`,
 and the file permissions of the public key, which is public by design.
+`verify_log_receipts` returns the parsed receipts from the same verified read;
+`verify_log` keeps its report-only behavior. Prose facts use the former to
+avoid a verify/load swap.

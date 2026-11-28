@@ -51,3 +51,8 @@ Without expectations, a structurally valid log is `unverified` (exit 1).
 match for `verified` (exit 0). `--expect-root` is optional and is checked when
 present, but a Merkle root alone is never a completeness claim. Any tamper,
 mismatch, or malformed line is `invalid` (exit 2). Local I/O failure exits 70.
+This verifier checks signatures, chain, leaves, and canonical bytes. It accepts
+signed entries whose `ok`/`executed` combination would be impossible under
+`egr/1`, and it does not validate `timestamp_utc` syntax or freshness. Those
+fields are authenticated but not interpreted here; callers needing `egr/1`
+semantics must use the Rust verifier and an external clock policy.
