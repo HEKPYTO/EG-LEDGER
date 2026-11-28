@@ -86,12 +86,15 @@ impl KeyPair {
     }
 
     pub fn load(path: &Path) -> Result<Self, KeyError> {
-        let metadata = fs::symlink_metadata(path).map_err(|_| KeyError::Io)?;
-        if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.mode() & 0o077 != 0
-        {
+        if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
             return Err(KeyError::UnsafePermissions);
         }
-        let bytes = Zeroizing::new(fs::read(path).map_err(|_| KeyError::Io)?);
+        let file = open_no_follow(path)?;
+        let metadata = file.metadata().map_err(|_| KeyError::Io)?;
+        if !metadata.is_file() || metadata.mode() & 0o077 != 0 {
+            return Err(KeyError::UnsafePermissions);
+        }
+        let bytes = Zeroizing::new(read_bounded(&file).map_err(|_| KeyError::InvalidKeyFile)?);
         let file: KeyFile = serde_json::from_slice(&bytes).map_err(|_| KeyError::InvalidKeyFile)?;
         if file.v != KEY_VERSION || file.key_id.is_empty() {
             return Err(KeyError::InvalidKeyFile);
@@ -164,7 +167,7 @@ impl KeyPair {
 
 impl PublicKey {
     pub fn load(path: &Path) -> Result<Self, KeyError> {
-        let bytes = read_public_bounded(path)?;
+        let bytes = read_public_file(path)?;
         let file: PublicFile =
             serde_json::from_slice(&bytes).map_err(|_| KeyError::InvalidPublicKey)?;
         if file.v != PUB_VERSION || file.key_id.is_empty() {
@@ -191,15 +194,34 @@ impl PublicKey {
     }
 }
 
-fn read_public_bounded(path: &Path) -> Result<Vec<u8>, KeyError> {
-    let file = File::open(path).map_err(|_| KeyError::Io)?;
+fn open_no_follow(path: &Path) -> Result<File, KeyError> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|_| KeyError::Io)
+}
+
+fn read_bounded(file: &File) -> Result<Vec<u8>, KeyError> {
     let mut bytes = Vec::new();
     let length = file
         .take((MAX_KEY_FILE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|_| KeyError::Io)?;
     if length > MAX_KEY_FILE_BYTES {
-        return Err(KeyError::InvalidPublicKey);
+        return Err(KeyError::Io);
     }
     Ok(bytes)
+}
+
+fn read_public_file(path: &Path) -> Result<Vec<u8>, KeyError> {
+    if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        return Err(KeyError::UnsafePermissions);
+    }
+    let file = open_no_follow(path)?;
+    let metadata = file.metadata().map_err(|_| KeyError::Io)?;
+    if !metadata.is_file() {
+        return Err(KeyError::UnsafePermissions);
+    }
+    read_bounded(&file).map_err(|_| KeyError::InvalidPublicKey)
 }

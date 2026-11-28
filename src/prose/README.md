@@ -81,3 +81,10 @@ claimed here. The live cohort in the research brief had **38.24% FPR** at
 96.15% recall; that is why default blocking is off. This local corpus is small,
 author-labeled, and single-workstation. It has no human annotators, no frontier
 judge, and no external-validity claim.
+Facts are built from the same verified read that produced the accepted report;
+the log path is not reopened for facts. The gate is a heuristic: stems and
+markers are word-boundary aware, a hedge after a completed claim does not
+blank that claim, and an unmasked action stem without a target is
+`unverifiable`. `--flag-undisclosed` reports only `outcome=ok` receipts.
+It cannot prove intent, negation, sarcasm, or unseen writes with other tool
+names; adding `modified`/`changed` stems does not remove that limit.

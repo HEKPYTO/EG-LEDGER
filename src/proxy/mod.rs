@@ -16,6 +16,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::{self};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -80,7 +81,7 @@ enum Stop {
 }
 
 struct Pending {
-    id: String,
+    id: classify::Id,
     tool: String,
     args: Value,
     schema: String,
@@ -98,7 +99,7 @@ struct State {
 impl State {
     fn append(&mut self, pending: &Pending, verdict: &Verdict) -> Result<(), ProxyError> {
         let call = CallInfo::redacted(
-            &pending.id,
+            pending.id.text(),
             &pending.args,
             target_previews(&pending.args),
             Canon::Jcs,
@@ -248,6 +249,7 @@ fn spawn_child(argv: &[OsString]) -> Result<Child, ProxyError> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
+        .process_group(0)
         .spawn()
         .map_err(|_| ProxyError::Internal)
 }
@@ -263,7 +265,11 @@ fn post_request(sender: &Sender<Event>, raw: &[u8]) -> bool {
     {
         return false;
     }
-    reply.recv_timeout(ACK_TIMEOUT).is_ok()
+    if reply.recv_timeout(ACK_TIMEOUT).is_ok() {
+        return true;
+    }
+    let _ = sender.send(Event::ClientFrameError);
+    false
 }
 
 fn post_response(sender: &Sender<Event>, raw: &[u8]) -> bool {
@@ -277,7 +283,11 @@ fn post_response(sender: &Sender<Event>, raw: &[u8]) -> bool {
     {
         return false;
     }
-    reply.recv_timeout(ACK_TIMEOUT).is_ok()
+    if reply.recv_timeout(ACK_TIMEOUT).is_ok() {
+        return true;
+    }
+    let _ = sender.send(Event::ChildFrameError);
+    false
 }
 
 fn note_schemas(frame: &[u8], schemas: &mut BTreeMap<String, String>) {
@@ -346,14 +356,23 @@ fn target_previews(args: &Value) -> Vec<TargetPreview> {
 fn handle_event(event: Event, state: &mut State) -> Result<Option<Stop>, ProxyError> {
     match event {
         Event::Request { raw, ack } => {
-            if let RequestKind::Call { id, tool, args } = classify::parse_request(&raw) {
+            let parsed = classify::parse_request(&raw);
+            let mentions_call = raw
+                .windows(b"tools/call".len())
+                .any(|window| window == b"tools/call");
+            if matches!(parsed, RequestKind::Other) && mentions_call {
+                let _ = ack.send(());
+                state.crash_all()?;
+                return Ok(Some(Stop::Protocol));
+            }
+            if let RequestKind::Call { id, tool, args } = parsed {
                 let schema = state
                     .schemas
                     .get(&tool)
                     .cloned()
                     .unwrap_or_else(|| hex::encode(Sha256::digest([])));
                 state.pending.push(Pending {
-                    id: id.text(),
+                    id,
                     tool,
                     args,
                     schema,
@@ -367,7 +386,7 @@ fn handle_event(event: Event, state: &mut State) -> Result<Option<Stop>, ProxyEr
             note_schemas(&raw, &mut state.schemas);
             let verdict = classify::classify_response(&raw);
             if let Some(verdict) = verdict
-                && let Some(id) = classify::response_id(&raw).map(|id| id.text())
+                && let Some(id) = classify::response_id(&raw)
                 && let Some(index) = state.pending.iter().position(|call| call.id == id)
             {
                 let call = state.pending.remove(index);
@@ -381,7 +400,10 @@ fn handle_event(event: Event, state: &mut State) -> Result<Option<Stop>, ProxyEr
             state.crash_all()?;
             Ok(Some(Stop::Clean))
         }
-        Event::ClientFrameError | Event::ChildFrameError => Ok(Some(Stop::Protocol)),
+        Event::ClientFrameError | Event::ChildFrameError => {
+            state.crash_all()?;
+            Ok(Some(Stop::Protocol))
+        }
     }
 }
 
@@ -443,6 +465,7 @@ pub fn run(options: Options<'_>) -> Result<Report, ProxyError> {
         }
     });
 
+    let (done_tx, done_rx) = mpsc::channel();
     let output_sender = sender.clone();
     let output_thread = thread::spawn(move || {
         let stdout = io::stdout();
@@ -467,6 +490,7 @@ pub fn run(options: Options<'_>) -> Result<Report, ProxyError> {
                 }
             }
         }
+        let _ = done_tx.send(());
     });
 
     let mut stop: Option<Stop> = None;
@@ -503,7 +527,7 @@ pub fn run(options: Options<'_>) -> Result<Report, ProxyError> {
                 let now = Instant::now();
                 state.expire(now, options.timeout)?;
                 if grace_deadline.is_some_and(|deadline| now >= deadline) {
-                    state.crash_all()?;
+                    state.expire(now, Duration::ZERO)?;
                     stop = Some(Stop::Clean);
                 }
             }
@@ -523,9 +547,11 @@ pub fn run(options: Options<'_>) -> Result<Report, ProxyError> {
         }
     }
 
-    let _ = child.kill();
+    let pgid = child.id() as i32;
+    let _ = unsafe { libc::kill(-pgid, libc::SIGKILL) };
     let _ = child.wait();
-    let _ = output_thread.join();
+    let _ = done_rx.recv_timeout(Duration::from_secs(1));
+    drop(output_thread);
     drop(input_thread);
     state.writer.write_head().map_err(map_log_error)?;
     if state.writer.head_error().is_some() {
@@ -541,11 +567,26 @@ pub fn run(options: Options<'_>) -> Result<Report, ProxyError> {
 
 #[cfg(test)]
 mod tests {
-    use super::civil_from_days;
+    use super::*;
 
     #[test]
     fn converts_epoch_days_to_civil_dates() {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(10_957), (2000, 1, 1));
+    }
+
+    #[test]
+    fn ack_timeout_notifies_the_reader_thread() {
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            assert!(!post_request(&sender, b"{}"));
+        });
+        let held = receiver.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(matches!(held, Event::Request { .. }));
+        assert!(matches!(
+            receiver.recv_timeout(Duration::from_secs(3)),
+            Ok(Event::ClientFrameError)
+        ));
+        drop(held);
     }
 }

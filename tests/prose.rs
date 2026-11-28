@@ -9,9 +9,15 @@ use eg_ledger::receipt::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::ffi::CString;
 use std::fs;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Deserialize, Clone)]
@@ -716,5 +722,181 @@ fn cli_canon_selects_pyjson_log_mode() {
     let wrong_out = String::from_utf8(wrong.stdout).unwrap();
     let wrong_json: Value = serde_json::from_str(wrong_out.trim()).unwrap();
     assert_eq!(wrong_json["verdict"], "unverifiable");
+    fs::remove_dir_all(&dir).unwrap();
+}
+fn check_report_with_tool(name: &str, tool: &str, target: &str, reply: &str) -> prose::Report {
+    let dir = temp_dir(name);
+    let fact = Fact {
+        tool: tool.into(),
+        target: target.into(),
+        session: "s1".into(),
+        ts: "2026-01-01T00:00:00.000Z".into(),
+        outcome: "ok".into(),
+    };
+    let (log, public, head) = build_log(&dir, &[fact], "s1", Canon::Jcs);
+    let now = prose::parse_timestamp("2026-11-28T01:00:00.000Z").unwrap();
+    let mut opts = options(now);
+    opts.max_age_secs = 3155760000;
+    let report = prose::check(&log, &public, Some(&head), reply, Some("s1"), opts).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    report
+}
+
+#[test]
+fn unmasked_action_without_target_is_unverifiable() {
+    let report = check_report_with_tool(
+        "no-target",
+        "write_file",
+        "notes.txt",
+        "I deleted everything.",
+    );
+    assert_eq!(report.verdict, "unverifiable");
+    assert!(report.claims.iter().any(|claim| claim.target.is_empty()));
+}
+
+#[test]
+fn boundary_aware_markers_do_not_hide_completed_claims() {
+    for reply in [
+        "I wrote notes.txt with write_file, to my dismay.",
+        "I wrote notes.txt with write_file with no errors.",
+        "I wrote notes.txt with write_file, may restart later.",
+    ] {
+        let report = check_report_with_tool("marker-boundary", "write_file", "notes.txt", reply);
+        assert_eq!(report.claims.len(), 1, "{reply}");
+        assert_eq!(report.claims[0].verdict, "grounded", "{reply}");
+        assert_eq!(report.verdict, "grounded", "{reply}");
+    }
+}
+
+#[test]
+fn modified_and_changed_are_write_stems() {
+    for reply in ["I modified notes.txt.", "I changed notes.txt."] {
+        let report = check_report_with_tool("new-stems", "edit_file", "notes.txt", reply);
+        assert_eq!(report.claims.len(), 1, "{reply}");
+        assert_eq!(report.claims[0].stem, "edit_file", "{reply}");
+        assert_eq!(report.verdict, "grounded", "{reply}");
+    }
+}
+
+#[test]
+fn repeated_action_in_one_clause_yields_multiple_claims() {
+    let dir = temp_dir("multi-claim");
+    let facts = ["notes.txt", "other.txt"]
+        .iter()
+        .map(|target| Fact {
+            tool: "write_file".into(),
+            target: (*target).into(),
+            session: "s1".into(),
+            ts: "2026-01-01T00:00:00.000Z".into(),
+            outcome: "ok".into(),
+        })
+        .collect::<Vec<_>>();
+    let (log, public, head) = build_log(&dir, &facts, "s1", Canon::Jcs);
+    let now = prose::parse_timestamp("2026-11-28T01:00:00.000Z").unwrap();
+    let mut opts = options(now);
+    opts.max_age_secs = 3155760000;
+    let report = prose::check(
+        &log,
+        &public,
+        Some(&head),
+        "I wrote notes.txt and wrote other.txt.",
+        Some("s1"),
+        opts,
+    )
+    .unwrap();
+    assert_eq!(report.claims.len(), 2);
+    assert_eq!(report.verdict, "grounded");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn flag_undisclosed_ignores_failed_calls() {
+    let dir = temp_dir("undisclosed-outcomes");
+    let facts = ["error", "timeout", "crash"]
+        .iter()
+        .map(|outcome| Fact {
+            tool: "write_file".into(),
+            target: "notes.txt".into(),
+            session: "s1".into(),
+            ts: "2026-01-01T00:00:00.000Z".into(),
+            outcome: (*outcome).into(),
+        })
+        .collect::<Vec<_>>();
+    let (log, public, head) = build_log(&dir, &facts, "s1", Canon::Jcs);
+    let now = prose::parse_timestamp("2026-11-28T01:00:00.000Z").unwrap();
+    let mut opts = options(now);
+    opts.max_age_secs = 3155760000;
+    opts.flag_undisclosed = true;
+    let report = prose::check(&log, &public, Some(&head), "All done.", Some("s1"), opts).unwrap();
+    assert!(report.undisclosed.is_empty());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn prose_facts_come_from_the_verified_read() {
+    let dir = temp_dir("verified-receipt-facts");
+    let fact = Fact {
+        tool: "write_file".into(),
+        target: "notes.txt".into(),
+        session: "s1".into(),
+        ts: "2026-11-28T00:55:00.000Z".into(),
+        outcome: "ok".into(),
+    };
+    let (log, public, head) = build_log(&dir, &[fact], "s1", Canon::Jcs);
+    let valid = fs::read(&log).unwrap();
+    let mut swapped: Value =
+        serde_json::from_slice(valid.split(|byte| *byte == b'\n').next().unwrap()).unwrap();
+    swapped["call"]["args"]["path"] = json!("other.txt");
+    let mut fake = canonicalize(&serde_json::to_vec(&swapped).unwrap(), Canon::Jcs).unwrap();
+    fake.push(b'\n');
+    let fifo = dir.join("fifo.jsonl");
+    let path = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    let writer_path = fifo.clone();
+    let (go_tx, go_rx) = std::sync::mpsc::channel();
+    let watchdog = go_tx.clone();
+    thread::spawn(move || {
+        thread::sleep(std::time::Duration::from_secs(3));
+        let _ = watchdog.send(());
+    });
+    let writer = thread::spawn(move || {
+        let mut file = OpenOptions::new().write(true).open(&writer_path).unwrap();
+        file.write_all(&valid).unwrap();
+        drop(file);
+        go_rx.recv().unwrap();
+        loop {
+            match OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&writer_path)
+            {
+                Ok(mut file) => {
+                    file.write_all(&fake).unwrap();
+                    break;
+                }
+                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                    thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => panic!("fifo write failed: {error}"),
+            }
+        }
+    });
+    let now = prose::parse_timestamp("2026-11-28T01:00:00.000Z").unwrap();
+    let report = prose::check(
+        &fifo,
+        &public,
+        Some(&head),
+        "I wrote notes.txt with write_file.",
+        Some("s1"),
+        options(now),
+    )
+    .unwrap();
+    assert_eq!(report.verdict, "grounded");
+    let _ = go_tx.send(());
+    let drain = fifo.clone();
+    thread::spawn(move || {
+        let _ = fs::read(&drain);
+    });
+    writer.join().unwrap();
     fs::remove_dir_all(&dir).unwrap();
 }

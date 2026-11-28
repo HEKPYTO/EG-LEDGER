@@ -530,3 +530,20 @@ fn oversized_public_key_and_head_files_are_invalid() {
     write_json(&fixture.head_path, &head);
     assert_eq!(fixture.verify(true).status, VerifyStatus::Verified);
 }
+#[test]
+fn public_key_and_log_symlinks_are_refused() {
+    let fixture = Fixture::new("log-symlink");
+    let link = fixture.dir.join("link.jsonl");
+    symlink(&fixture.log_path, &link).unwrap();
+    assert!(matches!(
+        LogWriter::new(&link, &fixture.head_path, 2, fixture.key.clone(), "s1"),
+        Err(LogError::UnsafePermissions)
+    ));
+
+    let pub_link = fixture.dir.join("link-pub.json");
+    symlink(&fixture.pub_path, &pub_link).unwrap();
+    assert!(matches!(
+        PublicKey::load(&pub_link),
+        Err(KeyError::UnsafePermissions)
+    ));
+}

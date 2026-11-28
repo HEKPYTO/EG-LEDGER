@@ -27,7 +27,9 @@ fn tools() -> Value {
         tool("slow", "ms"),
         tool("crash", "path"),
         tool("exit_ok", "path"),
-        tool("late_reply", "path")
+        tool("late_reply", "path"),
+        tool("orphan", "path"),
+        tool("defer", "path")
     ])
 }
 
@@ -68,6 +70,15 @@ fn call(name: &str, args: &Value) -> Value {
         }
         "crash" => process::exit(7),
         "exit_ok" => content("exit after reply"),
+        "orphan" => {
+            let _ = Command::new("sh")
+                .arg("-c")
+                .arg("sleep 5")
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::null())
+                .spawn();
+            content("orphan spawned")
+        }
         _ => json!({"error": {"code": -32601, "message": "unknown tool"}}),
     }
 }
@@ -136,6 +147,35 @@ fn spawn_late_reply(frame: &[u8]) -> bool {
         .spawn();
     true
 }
+fn spawn_deferred_reply(frame: &[u8]) -> bool {
+    let Ok(Value::Object(object)) = serde_json::from_slice::<Value>(frame) else {
+        return false;
+    };
+    if object.get("method").and_then(Value::as_str) != Some("tools/call")
+        || object
+            .get("params")
+            .and_then(Value::as_object)
+            .and_then(|params| params.get("name"))
+            .and_then(Value::as_str)
+            != Some("defer")
+    {
+        return false;
+    }
+    let reply = json!({
+        "jsonrpc": "2.0",
+        "id": object.get("id").cloned().unwrap_or(Value::Null),
+        "result": {"content": [{"type": "text", "text": "deferred"}], "isError": false}
+    });
+    let payload = serde_json::to_string(&reply).unwrap();
+    let script = format!("sleep 0.3; printf '%s\\n' '{}'", payload);
+    let _ = Command::new("sh")
+        .arg("-c")
+        .arg(script)
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::null())
+        .spawn();
+    true
+}
 
 fn main() {
     let mut input = io::stdin().lock();
@@ -152,6 +192,9 @@ fn main() {
         }
         if spawn_late_reply(&line) {
             break;
+        }
+        if spawn_deferred_reply(&line) {
+            continue;
         }
         let Some(reply) = handle(&line) else {
             continue;

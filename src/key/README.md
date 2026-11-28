@@ -42,3 +42,7 @@ Randomness comes from the OS RNG through `rand_core::OsRng`. File permissions
 are the only protection for the seed at rest; the process must run on a Unix
 filesystem that enforces them. No HSM, passphrase, Windows ACL, or key
 rotation is part of this scope.
+Key and public-key files are opened with `O_NOFOLLOW` and re-checked through
+the opened descriptor. Reads are bounded at 1 MiB for the private key; the
+seed is `Zeroizing`, and `ed25519_dalek::SigningKey` implements
+`ZeroizeOnDrop` in the pinned 2.2.0 release.

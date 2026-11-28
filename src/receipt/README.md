@@ -63,3 +63,5 @@ after the signature verifies.
 Trust rests on `ed25519-dalek`, `sha2`, and the frozen canonicalizers in
 `canon`. This module does not trust stored roots, stored hashes, or stored
 chain values, and performs no I/O.
+`call.redacted` and `call.args` are consistent by validation: `args` present
+requires `redacted=false`, absent requires `redacted=true`.
