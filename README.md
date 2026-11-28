@@ -1,8 +1,7 @@
 # EG-LEDGER
 
-[![CI](https://github.com/HEKPYTO/EG-LEDGER/actions/workflows/ci.yml/badge.svg)](https://github.com/HEKPYTO/EG-LEDGER/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/HEKPYTO/EG-LEDGER/ci.yml?branch=main&style=flat-square&logo=github&logoColor=white&label=CI)](https://github.com/HEKPYTO/EG-LEDGER/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-1.89%2B-orange?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
-[![Ed25519](https://img.shields.io/badge/ed25519-signed-blue?style=flat-square)](https://www.rfc-editor.org/rfc/rfc8032)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square)](LICENSE)
 
 EG-LEDGER is a Rust receipt ledger and verifier for MCP tool calls. It wraps a
