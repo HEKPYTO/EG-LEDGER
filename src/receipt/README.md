@@ -13,7 +13,7 @@ state shared by the writer and verifier.
 | `ts` | UTC timestamp `YYYY-MM-DDTHH:MM:SS.sssZ` |
 | `server` | `name`, `cmd_sha256` |
 | `tool` | `name`, `schema_sha256` |
-| `call` | `id`, `args_sha256`, `redacted`, optional `args` |
+| `call` | `id`, `args_sha256`, `redacted`, optional `targets` (`name`, `path_sha256`), optional `args` |
 | `exec` | `dispatched`, `outcome`, `error_code` |
 | `result` | `is_error`, `output_sha256`, `bytes`, `redacted` |
 | `prev` | Hex chain value before this entry |
@@ -24,6 +24,14 @@ state shared by the writer and verifier.
 When `args` is present, validation recomputes `args_sha256` in that mode and
 compares. Both helpers return `Result`; encoding failure never yields a
 fallback digest.
+`targets` is a signed list of `{name, path_sha256}` previews, omitted when
+empty. `name` is at most 255 bytes, distinct, and contains no `/`, `\`, control
+character, or `.`/`..` component; at most 16 entries are allowed.
+`path_sha256` is lowercase hex SHA-256 of the normalized full path string:
+`\` becomes `/`, repeated `/` collapse, repeated leading `./` are stripped,
+and `..` is never resolved. Validation rejects any receipt with an invalid
+preview. `args_sha256` still hashes the full canonical raw args; previews never
+store full paths.
 
 Every struct uses `deny_unknown_fields`. There is no compatibility path.
 

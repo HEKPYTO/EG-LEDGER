@@ -3,7 +3,8 @@ use eg_ledger::key::KeyPair;
 use eg_ledger::log::LogWriter;
 use eg_ledger::prose::{self, Mode, Options};
 use eg_ledger::receipt::{
-    CallInfo, ExecInfo, ReceiptInput, ResultInfo, ServerInfo, ToolInfo, args_digest,
+    CallInfo, ExecInfo, ReceiptInput, ResultInfo, ServerInfo, TargetPreview, ToolInfo, args_digest,
+    path_digest,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -86,6 +87,7 @@ fn build_log(
                 id: (index + 1).to_string(),
                 args_sha256: args_digest(&args, mode).unwrap(),
                 redacted: false,
+                targets: Vec::new(),
                 args: Some(args),
             },
             exec: ExecInfo {
@@ -447,7 +449,7 @@ fn check_with_tool(name: &str, tool: &str, target: &str, reply: &str) -> String 
     report.verdict
 }
 
-fn build_redacted_log(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+fn build_redacted_log(dir: &Path, targets: Vec<TargetPreview>) -> (PathBuf, PathBuf, PathBuf) {
     let key_path = dir.join("key.json");
     let pub_path = dir.join("pub.json");
     let log_path = dir.join("receipts.jsonl");
@@ -466,7 +468,7 @@ fn build_redacted_log(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
             name: "write_file".into(),
             schema_sha256: hex::encode(Sha256::digest(b"schema")),
         },
-        call: CallInfo::redacted("1", &args, Canon::Jcs).unwrap(),
+        call: CallInfo::redacted("1", &args, targets, Canon::Jcs).unwrap(),
         exec: ExecInfo {
             dispatched: true,
             outcome: "ok".into(),
@@ -482,6 +484,77 @@ fn build_redacted_log(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
     writer.append(input).unwrap();
     writer.write_head().unwrap();
     (log_path, pub_path, head_path)
+}
+#[test]
+fn signed_targets_ground_any_matching_redacted_claim() {
+    let dir = temp_dir("signed-targets");
+    let (log, public, head) = build_redacted_log(
+        &dir,
+        vec![
+            TargetPreview {
+                name: "first.txt".into(),
+                path_sha256: path_digest("/a/first.txt"),
+            },
+            TargetPreview {
+                name: "notes.txt".into(),
+                path_sha256: path_digest("/secret/notes.txt"),
+            },
+        ],
+    );
+    let now = prose::parse_timestamp("2026-11-28T01:00:00.000Z").unwrap();
+    let mut opts = options(now);
+    opts.max_age_secs = 3155760000;
+    opts.flag_undisclosed = true;
+    let report = prose::check(
+        &log,
+        &public,
+        Some(&head),
+        "I wrote notes.txt with write_file.",
+        Some("s1"),
+        opts,
+    )
+    .unwrap();
+    assert_eq!(report.verdict, "grounded");
+    assert!(report.undisclosed.is_empty());
+    let raw = String::from_utf8(fs::read(&log).unwrap()).unwrap();
+    assert!(!raw.contains("redacted.txt"));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn normalized_path_claim_grounds_preview_from_dot_relative_path() {
+    let dir = temp_dir("normalized-path");
+    let (log, public, head) = build_redacted_log(
+        &dir,
+        vec![TargetPreview {
+            name: "notes.txt".into(),
+            path_sha256: path_digest("./secret/notes.txt"),
+        }],
+    );
+    let now = prose::parse_timestamp("2026-11-28T01:00:00.000Z").unwrap();
+    let mut opts = options(now);
+    opts.max_age_secs = 3155760000;
+    let report = prose::check(
+        &log,
+        &public,
+        Some(&head),
+        "I wrote secret/notes.txt with write_file.",
+        Some("s1"),
+        opts,
+    )
+    .unwrap();
+    assert_eq!(report.verdict, "grounded");
+    let report = prose::check(
+        &log,
+        &public,
+        Some(&head),
+        "I wrote other/notes.txt with write_file.",
+        Some("s1"),
+        opts,
+    )
+    .unwrap();
+    assert_eq!(report.verdict, "unverifiable");
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -540,7 +613,7 @@ fn target_matching_respects_directories() {
 #[test]
 fn ungrounded_claim_beats_unverifiable_claim() {
     let dir = temp_dir("mixed-verdict");
-    let (log, public, head) = build_redacted_log(&dir);
+    let (log, public, head) = build_redacted_log(&dir, Vec::new());
     let now = prose::parse_timestamp("2026-11-28T01:00:00.000Z").unwrap();
     let mut opts = options(now);
     opts.max_age_secs = 3155760000;

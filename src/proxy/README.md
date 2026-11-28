@@ -13,6 +13,10 @@ and shutdown cannot block on an unhandled acknowledgement.
 - Responses correlate to pending calls by JSON-RPC `id`, first-in first-out.
 - `tools/list` schema descriptors are tracked for `tool.schema_sha256`; an
   unknown tool hashes the empty byte string.
+- `call.targets` holds up to 16 deduped `{name, path_sha256}` previews from
+  `path`, `file_path`, `filepath`, `filename`, `target_path`, `destination`,
+  `target`, `file`, `output_path`, and `source_path`; `path_sha256` is the
+  SHA-256 of the full original path, which never reaches the log.
 - Unknown methods, notifications, server requests, batches, and malformed
   frames pass through with no receipt.
 - A deadline expiring emits `timeout`; a late response emits nothing.

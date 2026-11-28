@@ -4,6 +4,7 @@ use crate::merkle::{self, Hash, Tree};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
 
@@ -51,12 +52,21 @@ pub struct ToolInfo {
     pub schema_sha256: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TargetPreview {
+    pub name: String,
+    pub path_sha256: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CallInfo {
     pub id: String,
     pub args_sha256: String,
     pub redacted: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<TargetPreview>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Value>,
 }
@@ -65,12 +75,14 @@ impl CallInfo {
     pub fn redacted(
         id: impl Into<String>,
         raw_args: &Value,
+        targets: Vec<TargetPreview>,
         mode: Canon,
     ) -> Result<Self, ReceiptError> {
         Ok(Self {
             id: id.into(),
             args_sha256: args_digest(raw_args, mode)?,
             redacted: true,
+            targets,
             args: None,
         })
     }
@@ -171,6 +183,33 @@ pub fn args_digest(raw_args: &Value, mode: Canon) -> Result<String, ReceiptError
     Ok(hex::encode(Sha256::digest(bytes)))
 }
 
+pub fn path_digest(path: &str) -> String {
+    let normalized = normalize_path(path);
+    hex::encode(Sha256::digest(normalized.as_bytes()))
+}
+
+fn normalize_path(path: &str) -> String {
+    let slashed = path.replace('\\', "/");
+    let mut collapsed = String::with_capacity(slashed.len());
+    let mut previous_slash = false;
+    for ch in slashed.chars() {
+        if ch == '/' {
+            if previous_slash {
+                continue;
+            }
+            previous_slash = true;
+        } else {
+            previous_slash = false;
+        }
+        collapsed.push(ch);
+    }
+    let mut start = 0;
+    while collapsed.as_bytes()[start..].starts_with(b"./") {
+        start += 2;
+    }
+    collapsed[start..].to_string()
+}
+
 pub fn chain_hash(previous: &Hash, leaf: &Hash) -> Hash {
     let mut hasher = Sha256::new();
     hasher.update(previous);
@@ -209,6 +248,9 @@ pub fn validate(receipt: &Receipt, mode: Canon) -> Result<(), ReceiptError> {
         || receipt.tool.name.is_empty()
         || receipt.call.id.is_empty()
     {
+        return Err(ReceiptError::InvalidField);
+    }
+    if !valid_targets(&receipt.call.targets) {
         return Err(ReceiptError::InvalidField);
     }
     if !OUTCOMES.contains(&receipt.exec.outcome.as_str()) {
@@ -295,6 +337,21 @@ fn is_hex(value: &str, bytes: usize) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn valid_targets(targets: &[TargetPreview]) -> bool {
+    let mut seen = HashSet::new();
+    targets.len() <= 16
+        && targets.iter().all(|target| {
+            !target.name.is_empty()
+                && target.name != "."
+                && target.name != ".."
+                && !target.name.contains(['/', '\\'])
+                && !target.name.chars().any(char::is_control)
+                && target.name.len() <= 255
+                && is_hex(&target.path_sha256, 32)
+                && seen.insert(target.name.as_str())
+        })
 }
 
 impl LedgerState {

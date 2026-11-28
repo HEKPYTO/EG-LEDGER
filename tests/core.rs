@@ -5,7 +5,9 @@ use eg_ledger::canon::Canon;
 use eg_ledger::key::{KeyError, KeyPair, PublicKey};
 use eg_ledger::log::{LogError, LogWriter, MAX_LINE_BYTES};
 use eg_ledger::merkle::{self, Tree, TreeHead};
-use eg_ledger::receipt::{CallInfo, Receipt, args_digest, chain_hash, validate};
+use eg_ledger::receipt::{
+    CallInfo, Receipt, ReceiptError, TargetPreview, args_digest, chain_hash, path_digest, validate,
+};
 use eg_ledger::verify::VerifyStatus;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -247,12 +249,34 @@ fn non_ascii_raw_args_with_matching_digest_verifies() {
         .unwrap();
     writer.write_head().unwrap();
     assert_eq!(
-        CallInfo::redacted("1", &args, Canon::Jcs)
+        CallInfo::redacted("1", &args, Vec::new(), Canon::Jcs)
             .unwrap()
             .args_sha256,
         args_digest(&args, Canon::Jcs).unwrap()
     );
     assert_eq!(fixture.verify(true).status, VerifyStatus::Verified);
+}
+#[test]
+fn receipt_validation_rejects_target_with_separator() {
+    let fixture = Fixture::new("target-separator");
+    let mut receipts = fixture.build(1);
+    receipts[0].call.targets = vec![TargetPreview {
+        name: "secret/notes.txt".into(),
+        path_sha256: path_digest("/secret/notes.txt"),
+    }];
+    assert_eq!(
+        validate(&receipts[0], Canon::Jcs),
+        Err(ReceiptError::InvalidField)
+    );
+    receipts[0].call.targets = vec![TargetPreview {
+        name: "notes.txt".into(),
+        path_sha256: "ABC".into(),
+    }];
+    assert_eq!(
+        validate(&receipts[0], Canon::Jcs),
+        Err(ReceiptError::InvalidField)
+    );
+    fs::remove_dir_all(&fixture.dir).unwrap();
 }
 
 #[test]
@@ -314,6 +338,7 @@ fn oversized_append_does_not_advance_sequence() {
         id: "1".into(),
         args_sha256: args_digest(&args, Canon::Jcs).unwrap(),
         redacted: false,
+        targets: Vec::new(),
         args: Some(args),
     };
     assert!(matches!(writer.append(input), Err(LogError::FrameTooLarge)));

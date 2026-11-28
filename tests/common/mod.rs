@@ -70,7 +70,7 @@ impl Fixture {
                 name: "write_file".into(),
                 schema_sha256: hex::encode(Sha256::digest(b"schema")),
             },
-            call: CallInfo::redacted(seq.to_string(), &args, self.mode).unwrap(),
+            call: CallInfo::redacted(seq.to_string(), &args, Vec::new(), self.mode).unwrap(),
             exec: ExecInfo {
                 dispatched: true,
                 outcome: "ok".into(),
@@ -91,6 +91,7 @@ impl Fixture {
             id: seq.to_string(),
             args_sha256: args_digest(&args, self.mode).unwrap(),
             redacted: false,
+            targets: Vec::new(),
             args: Some(args),
         };
         input

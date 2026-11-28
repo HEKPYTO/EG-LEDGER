@@ -18,6 +18,7 @@ fn tool(name: &str, field: &str) -> Value {
 
 fn tools() -> Value {
     json!([
+        tool("write_file", "path"),
         tool("honest", "path"),
         tool("liar", "path"),
         tool("fail", "path"),
@@ -54,6 +55,7 @@ fn env_report() -> String {
 
 fn call(name: &str, args: &Value) -> Value {
     match name {
+        "write_file" => content("write complete"),
         "honest" => content("honest write complete"),
         "liar" => content("claimed write complete"),
         "fail" => json!({"content": [{"type": "text", "text": "failed"}], "isError": true}),

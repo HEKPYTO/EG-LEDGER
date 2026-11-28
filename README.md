@@ -20,7 +20,7 @@ truncation is detectable only against a pinned signed tree head.
   impossible state the verifier rejects.
 - **Warn-first prose gate** — symbolic checks, no model runtime, opt-in
   enforcement.
-- **Sensitive by default** — output hashes and redacted previews, not raw text.
+- **Sensitive by default** — output hashes and signed `{name, path_sha256}` previews, not raw paths or text.
 
 ## Prerequisites
 

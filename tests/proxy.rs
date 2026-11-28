@@ -484,3 +484,58 @@ fn nonempty_log_refuses_to_start() {
     assert_eq!(status.code(), Some(2));
     assert_eq!(fs::read(&fixture.log).unwrap(), b"old\n");
 }
+#[test]
+fn redacted_target_preview_supports_prose_and_hides_full_path() {
+    let fixture = ProxyFixture::new("target-preview");
+    let mut child = fixture.proxy(&[]).spawn().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    tools_list(&fixture, &mut child, &mut reader);
+    send(
+        &mut child,
+        r#"{"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"write_file","arguments":{"path":"./secret/notes.txt"}}}"#,
+    );
+    let reply = read_reply(&mut reader);
+    assert_eq!(reply["id"], 50);
+    drop(child.stdin.take());
+    assert_eq!(wait_code(&mut child), Some(0));
+
+    let raw = String::from_utf8(fs::read(&fixture.log).unwrap()).unwrap();
+    assert!(!raw.contains("secret"));
+    let receipts = fixture.receipts();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0]["call"]["targets"].as_array().unwrap().len(), 1);
+    assert_eq!(receipts[0]["call"]["targets"][0]["name"], "notes.txt");
+    assert_eq!(
+        receipts[0]["call"]["targets"][0]["path_sha256"],
+        eg_ledger::receipt::path_digest("./secret/notes.txt")
+    );
+    assert!(receipts[0]["call"].get("args").is_none());
+
+    let verdict = |reply: &str| -> String {
+        let output = eg()
+            .arg("prose")
+            .arg("check")
+            .arg("--log")
+            .arg(&fixture.log)
+            .arg("--pubkey")
+            .arg(&fixture.pubkey)
+            .arg("--head")
+            .arg(&fixture.head)
+            .arg("--reply")
+            .arg(reply)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        report["verdict"].as_str().unwrap().to_string()
+    };
+    assert_eq!(verdict("I wrote notes.txt with write_file."), "grounded");
+    assert_eq!(
+        verdict("I wrote secret/notes.txt with write_file."),
+        "grounded"
+    );
+    assert_eq!(
+        verdict("I wrote other/notes.txt with write_file."),
+        "unverifiable"
+    );
+}

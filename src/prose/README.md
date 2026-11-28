@@ -31,19 +31,23 @@ selects log canonicalization for proof verification and fact extraction;
    `edit_file`, `delete_file`, `patch_file`, `create_file`, `apply_patch`, and
    their common verb forms. Tool names are tokenized on `_ - . / :`, so
    `write`, `fs.write`, and `filesystem-write` all match `write_file`.
-4. Targets match exactly, or by basename only when the claimed target has no
-   `/`; `a/notes.txt` never matches `b/notes.txt`. Target fields are `path`,
-   `target`, `file`, `filename`, `file_path`, `target_path`, `filepath`,
-   `destination`, `output_path`, and `source_path`.
+4. Raw-args target fields are `path`, `target`, `file`, `filename`,
+   `file_path`, `target_path`, `filepath`, `destination`, `output_path`, and
+   `source_path`; raw args keep exact/full-path matching. Basename claims match
+   the basename preview `name` when args are absent.
 5. A claim is grounded only when a receipt has the same tool stem, the same
    session, `outcome=ok`, a timestamp within `--max-age-secs`, and a matching
-   target. Targets come from unredacted `call.args`; redacted args make the
-   claim `unverifiable`.
+   target. A claimed full path containing `/` grounds only when its normalized
+   SHA-256 matches the signed `path_sha256`; normalization converts `\` to `/`,
+   collapses repeated `/`, and strips repeated leading `./` without resolving
+   `..`. If only the basename matches, the claim is `unverifiable`: a preview
+   cannot prove which directory held the file. A receipt with no targets is
+   also `unverifiable`.
 6. Any ungrounded claim makes the report `ungrounded`, even if another claim
    is `unverifiable`.
-7. `--flag-undisclosed` lists executed mutating receipts whose tool and target
-   are absent from the masked reply. It adds to the report; it does not change
-   the verdict.
+7. `--flag-undisclosed` lists executed mutating receipts whose tool and any
+   target are absent from the masked reply. It requires the same exact match as
+   grounding; a basename-only match to a full-path claim does not disclose it.
 
 ## Verdicts
 
@@ -51,7 +55,7 @@ selects log canonicalization for proof verification and fact extraction;
 |---|---|---|
 | `grounded` | Every extracted claim has a matching verified receipt | Empty |
 | `ungrounded` | At least one claim lacks a matching receipt, has the wrong target/session, is stale, or reports a failed action | Byte spans plus an instruction to restate only verified actions or retry |
-| `unverifiable` | Proof failed or a candidate receipt has no usable target | Instruction to supply a valid signed log, public key, and tree head |
+| `unverifiable` | Proof failed, a candidate receipt has no usable target, or a full-path claim matches only a basename preview | Instruction to supply a valid signed log, public key, and tree head |
 
 Spans are `[start, end]` byte offsets into the original reply. They are valid
 UTF-8 character boundaries. `spans` at the top level contains only non-grounded

@@ -4,7 +4,9 @@ use crate::env;
 use crate::frame::{FrameReader, write_frame};
 use crate::key::{KeyPair, PublicKey};
 use crate::log::{LogError, LogWriter};
-use crate::receipt::{CallInfo, ExecInfo, ReceiptInput, ResultInfo, ServerInfo, ToolInfo};
+use crate::receipt::{
+    CallInfo, ExecInfo, ReceiptInput, ResultInfo, ServerInfo, TargetPreview, ToolInfo, path_digest,
+};
 use rand_core::{OsRng, RngCore};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -95,8 +97,13 @@ struct State {
 
 impl State {
     fn append(&mut self, pending: &Pending, verdict: &Verdict) -> Result<(), ProxyError> {
-        let call = CallInfo::redacted(&pending.id, &pending.args, Canon::Jcs)
-            .map_err(|_| ProxyError::Internal)?;
+        let call = CallInfo::redacted(
+            &pending.id,
+            &pending.args,
+            target_previews(&pending.args),
+            Canon::Jcs,
+        )
+        .map_err(|_| ProxyError::Internal)?;
         let tool = ToolInfo {
             name: pending.tool.clone(),
             schema_sha256: pending.schema.clone(),
@@ -297,6 +304,43 @@ fn note_schemas(frame: &[u8], schemas: &mut BTreeMap<String, String>) {
         };
         schemas.insert(name.into(), hex::encode(Sha256::digest(canonical)));
     }
+}
+fn target_previews(args: &Value) -> Vec<TargetPreview> {
+    let mut targets: Vec<TargetPreview> = Vec::new();
+    for key in [
+        "path",
+        "file_path",
+        "filepath",
+        "filename",
+        "target_path",
+        "destination",
+        "target",
+        "file",
+        "output_path",
+        "source_path",
+    ] {
+        let Some(value) = args.get(key).and_then(Value::as_str) else {
+            continue;
+        };
+        let name = value.rsplit(['/', '\\']).next().unwrap_or(value);
+        if name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.len() > 255
+            || name.chars().any(char::is_control)
+            || targets.iter().any(|target| target.name.as_str() == name)
+        {
+            continue;
+        }
+        targets.push(TargetPreview {
+            name: name.to_string(),
+            path_sha256: path_digest(value),
+        });
+        if targets.len() == 16 {
+            break;
+        }
+    }
+    targets
 }
 
 fn handle_event(event: Event, state: &mut State) -> Result<Option<Stop>, ProxyError> {

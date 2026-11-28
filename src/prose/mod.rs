@@ -1,5 +1,5 @@
 use crate::canon::{Canon, canonicalize};
-use crate::receipt::Receipt;
+use crate::receipt::{Receipt, path_digest};
 use crate::verify::{VerifyStatus, verify_log};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -74,11 +74,50 @@ pub struct Report {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fact {
     pub tool: String,
-    pub target: String,
+    pub targets: Vec<FactTarget>,
     pub session: String,
     pub ts: String,
     pub outcome: String,
     pub seq: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FactTarget {
+    pub name: String,
+    pub path_sha256: String,
+    pub full_path: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TargetMatch {
+    Exact,
+    BasenameOnly,
+}
+
+fn match_target(claimed: &str, target: &FactTarget) -> Option<TargetMatch> {
+    let raw = claimed;
+    let claimed = normalize_target(claimed);
+    if claimed.is_empty() || target.name.is_empty() {
+        return None;
+    }
+    if claimed.contains('/') || claimed.contains('\\') {
+        if target.full_path && claimed == normalize_target(&target.name) {
+            return Some(TargetMatch::Exact);
+        }
+        if path_digest(raw) == target.path_sha256 {
+            return Some(TargetMatch::Exact);
+        }
+        let name = claimed.rsplit(['/', '\\']).next().unwrap_or(&claimed);
+        if !target.full_path && name == target.name {
+            return Some(TargetMatch::BasenameOnly);
+        }
+        return None;
+    }
+    if target_matches(&claimed, &target.name) {
+        Some(TargetMatch::Exact)
+    } else {
+        None
+    }
 }
 
 const STEMS: [(&str, &[&str]); 6] = [
@@ -242,13 +281,21 @@ pub fn check(
                     })
             })
             .collect();
-        if candidates
+        let matches: Vec<TargetMatch> = candidates
             .iter()
-            .any(|fact| target_matches(&claim.target, &fact.target))
-        {
+            .flat_map(|fact| {
+                fact.targets
+                    .iter()
+                    .filter_map(|target| match_target(&claim.target, target))
+            })
+            .collect();
+        if matches.contains(&TargetMatch::Exact) {
             claim.verdict = "grounded".into();
             claim.reason = "matching verified receipt".into();
-        } else if !candidates.is_empty() && candidates.iter().all(|fact| fact.target.is_empty()) {
+        } else if matches.contains(&TargetMatch::BasenameOnly) {
+            claim.verdict = "unverifiable".into();
+            claim.reason = "path not provable from preview".into();
+        } else if !candidates.is_empty() && candidates.iter().all(|fact| fact.targets.is_empty()) {
             claim.verdict = "unverifiable".into();
             claim.reason = "receipt target unavailable".into();
         } else {
@@ -368,15 +415,22 @@ fn load_facts(log: &Path, mode: Canon) -> Result<Vec<Fact>, ProseError> {
         let canonical = canonicalize(line, mode).map_err(|_| ProseError::Encoding)?;
         let receipt: Receipt =
             serde_json::from_slice(&canonical).map_err(|_| ProseError::Encoding)?;
-        let target = receipt
-            .call
-            .args
-            .as_ref()
-            .and_then(target_from_args)
-            .unwrap_or_default();
+        let targets = match &receipt.call.args {
+            Some(args) => targets_from_args(args),
+            None => receipt
+                .call
+                .targets
+                .iter()
+                .map(|preview| FactTarget {
+                    name: preview.name.clone(),
+                    path_sha256: preview.path_sha256.clone(),
+                    full_path: false,
+                })
+                .collect(),
+        };
         facts.push(Fact {
             tool: receipt.tool.name,
-            target,
+            targets,
             session: receipt.session,
             ts: receipt.ts,
             outcome: receipt.exec.outcome,
@@ -386,8 +440,8 @@ fn load_facts(log: &Path, mode: Canon) -> Result<Vec<Fact>, ProseError> {
     Ok(facts)
 }
 
-fn target_from_args(args: &Value) -> Option<String> {
-    for key in [
+fn targets_from_args(args: &Value) -> Vec<FactTarget> {
+    [
         "path",
         "target",
         "file",
@@ -398,12 +452,15 @@ fn target_from_args(args: &Value) -> Option<String> {
         "destination",
         "output_path",
         "source_path",
-    ] {
-        if let Some(value) = args.get(key).and_then(Value::as_str) {
-            return Some(value.to_string());
-        }
-    }
-    None
+    ]
+    .iter()
+    .filter_map(|key| args.get(key).and_then(Value::as_str))
+    .map(|path| FactTarget {
+        path_sha256: path_digest(path),
+        name: path.to_string(),
+        full_path: true,
+    })
+    .collect()
 }
 
 fn find_undisclosed(facts: &[Fact], session: &str, masked: &str) -> Vec<Undisclosed> {
@@ -417,13 +474,26 @@ fn find_undisclosed(facts: &[Fact], session: &str, masked: &str) -> Vec<Undisclo
         })
         .filter(|fact| {
             !claims.iter().any(|claim| {
-                tool_matches(&claim.stem, &fact.tool) && target_matches(&claim.target, &fact.target)
+                tool_matches(&claim.stem, &fact.tool)
+                    && fact.targets.iter().any(|target| {
+                        match_target(&claim.target, target) == Some(TargetMatch::Exact)
+                    })
             })
         })
-        .map(|fact| Undisclosed {
-            tool: fact.tool.clone(),
-            target: fact.target.clone(),
-            seq: fact.seq,
+        .flat_map(|fact| {
+            let names = if fact.targets.is_empty() {
+                vec![String::new()]
+            } else {
+                fact.targets
+                    .iter()
+                    .map(|target| target.name.clone())
+                    .collect()
+            };
+            names.into_iter().map(move |target| Undisclosed {
+                tool: fact.tool.clone(),
+                target,
+                seq: fact.seq,
+            })
         })
         .collect()
 }
