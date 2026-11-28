@@ -4,6 +4,7 @@ use crate::hook;
 use crate::key::KeyPair;
 use crate::prose::{self, Mode, Options};
 use crate::proxy::{self, Options as ProxyOptions};
+use crate::python::{Expectations, verify_python_log};
 use crate::verify::{exit_code, verify_log};
 use clap::{Parser, Subcommand, ValueEnum};
 use std::ffi::OsString;
@@ -84,6 +85,17 @@ pub enum Command {
         head: Option<PathBuf>,
         #[arg(long, value_enum, default_value_t = CanonArg::Jcs)]
         canon: CanonArg,
+    },
+    VerifyPython {
+        log: PathBuf,
+        #[arg(long)]
+        pubkey: PathBuf,
+        #[arg(long)]
+        expect_size: Option<u64>,
+        #[arg(long)]
+        expect_root: Option<String>,
+        #[arg(long)]
+        expect_chain: Option<String>,
     },
     Prose {
         #[command(subcommand)]
@@ -191,6 +203,32 @@ pub fn run() -> ExitCode {
             head,
             canon,
         } => match verify_log(&log, &pubkey, head.as_deref(), Canon::from(canon)) {
+            Ok(report) => {
+                if let Some(reason) = report.reason {
+                    eprintln!("eg: {reason}");
+                }
+                ExitCode::from(exit_code(&report))
+            }
+            Err(error) => {
+                eprintln!("eg: {error}");
+                ExitCode::from(70)
+            }
+        },
+        Command::VerifyPython {
+            log,
+            pubkey,
+            expect_size,
+            expect_root,
+            expect_chain,
+        } => match verify_python_log(
+            &log,
+            &pubkey,
+            &Expectations {
+                size: expect_size,
+                root: expect_root,
+                chain: expect_chain,
+            },
+        ) {
             Ok(report) => {
                 if let Some(reason) = report.reason {
                     eprintln!("eg: {reason}");

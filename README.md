@@ -14,6 +14,7 @@ truncation is detectable only against a pinned signed tree head.
 
 - **EG-CJ/1 canonicalization** — RFC 8785 JCS, plus a byte-exact CPython
   `json.dumps` mode for Python-produced logs.
+- **Python receipt-log verifier** — `eg verify-python` checks reference `ReceiptLogEntry` JSONL without a Python runtime.
 - **Signed receipts** — Ed25519, hash-chained JSONL, RFC 6962 Merkle leaves,
   signed tree heads.
 - **Four-state classification** — success, failed, not executed, and an
@@ -37,6 +38,9 @@ eg proxy --log receipts.jsonl --key key.json --pubkey pub.json --head head.json 
   -- npx -y @modelcontextprotocol/server-filesystem .
 eg verify receipts.jsonl --pubkey pub.json --head head.json
 eg verify python.jsonl --pubkey pub.json --head head.json --canon pyjson
+eg verify-python python.jsonl --pubkey pubkey.hex --expect-size 3 \
+  --expect-root 806b75a217cd3e3d4f6aa5ec183437a66d6999ffef357f3f4efbe1b4074200c8 \
+  --expect-chain 3f08ed97e079ebadf9566193f2039ee00828371ea41660a99924fdc8bbb24e43
 eg prose check --log receipts.jsonl --pubkey pub.json --head head.json \
   --reply 'I wrote notes.txt with write_file.'
 eg hook stop --mode warn < hook-event.json
@@ -49,8 +53,16 @@ public half does not match the pinned pubkey or when the log is not empty.
 `eg verify` exits 0 with a matching signed head, 1 when the head is missing,
 2 on tampered input. `eg proxy` exits 0 on clean or crash shutdown, 2 on
 protocol, frame, or proxy usage failure, and 70 on internal failure.
-`eg prose check` and `eg hook stop` are available now. The canonicalization
-library is usable now:
+`eg prose check` and `eg hook stop` are available now.
+
+`eg verify-python` reads a raw 64-hex public-key file or a JSON object with
+`public_key_hex`. It exits 0 only when `--expect-size` and `--expect-chain`
+both match; `--expect-root` is checked but cannot anchor completeness alone.
+Without those anchors it exits 1; tamper or mismatch exits 2. Logs with `aer1`
+are rejected as unsupported; the other optional outer fields carry no
+verification weight.
+
+The canonicalization library is usable now:
 
 ```rust
 use eg_ledger::canon::{Canon, canonicalize};
@@ -65,6 +77,7 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 python3 tools/gen_canon_vectors.py
+python3 tools/gen_python_log.py
 ```
 
 ## Documentation
@@ -82,6 +95,7 @@ python3 tools/gen_canon_vectors.py
 - `src/env/README.md` — child environment scrub rules.
 - `src/classify/README.md` — JSON-RPC request and response classification.
 - `src/proxy/README.md` — relay, correlation, timeouts, and shutdown.
+- `src/python/README.md` — Python-format receipt log checks and exit semantics.
 
 ## License
 
