@@ -35,11 +35,15 @@ cargo test
 eg keygen --key key.json --pubkey pub.json
 eg verify receipts.jsonl --pubkey pub.json --head head.json
 eg verify python.jsonl --pubkey pub.json --head head.json --canon pyjson
+eg prose check --log receipts.jsonl --pubkey pub.json --head head.json \
+  --reply 'I wrote notes.txt with write_file.'
+eg hook stop --mode warn < hook-event.json
 ```
 
 `eg verify` exits 0 with a matching signed head, 1 when the head is missing,
-2 on tampered input. Proxy, hook, and memory subcommands arrive with later
-phases. The canonicalization library is usable now:
+2 on tampered input. Proxy and memory subcommands arrive with later phases;
+`eg prose check` and `eg hook stop` are available now. The canonicalization
+library is usable now:
 
 ```rust
 use eg_ledger::canon::{Canon, canonicalize};
@@ -65,6 +69,8 @@ python3 tools/gen_canon_vectors.py
 - `src/key/README.md` — key files, permissions, zeroization, key pinning.
 - `src/log/README.md` — JSONL append and atomic head writes.
 - `src/cli/README.md` — `eg` commands and exit codes.
+- `src/prose/README.md` — symbolic gate, verdicts, local calibration.
+- `src/hook/README.md` — host JSON schema and Stop decision output.
 
 ## License
 

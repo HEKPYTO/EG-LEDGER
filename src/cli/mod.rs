@@ -1,9 +1,14 @@
 use crate::canon::Canon;
+use crate::hook;
 use crate::key::KeyPair;
+use crate::prose::{self, Mode, Options};
 use crate::verify::{exit_code, verify_log};
 use clap::{Parser, Subcommand, ValueEnum};
+use std::fs;
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Parser)]
 #[command(name = "eg", version, about = "Receipt ledger and verifier")]
@@ -27,6 +32,21 @@ impl From<CanonArg> for Canon {
     }
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum ModeArg {
+    Warn,
+    Enforce,
+}
+
+impl From<ModeArg> for Mode {
+    fn from(value: ModeArg) -> Self {
+        match value {
+            ModeArg::Warn => Self::Warn,
+            ModeArg::Enforce => Self::Enforce,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     Keygen {
@@ -43,6 +63,54 @@ pub enum Command {
         head: Option<PathBuf>,
         #[arg(long, value_enum, default_value_t = CanonArg::Jcs)]
         canon: CanonArg,
+    },
+    Prose {
+        #[command(subcommand)]
+        action: ProseCommand,
+    },
+    Hook {
+        #[command(subcommand)]
+        action: HookCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ProseCommand {
+    Check {
+        #[arg(long)]
+        log: PathBuf,
+        #[arg(long)]
+        pubkey: PathBuf,
+        #[arg(long)]
+        head: PathBuf,
+        #[arg(long)]
+        reply: String,
+        #[arg(long, value_enum, default_value_t = ModeArg::Warn)]
+        mode: ModeArg,
+        #[arg(long, value_enum, default_value_t = CanonArg::Jcs)]
+        canon: CanonArg,
+        #[arg(long)]
+        flag_undisclosed: bool,
+        #[arg(long, default_value_t = prose::DEFAULT_MAX_AGE_SECS)]
+        max_age_secs: u64,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum HookCommand {
+    Stop {
+        #[arg(long)]
+        log: Option<PathBuf>,
+        #[arg(long)]
+        pubkey: Option<PathBuf>,
+        #[arg(long)]
+        head: Option<PathBuf>,
+        #[arg(long, value_enum)]
+        mode: Option<ModeArg>,
+        #[arg(long)]
+        flag_undisclosed: bool,
+        #[arg(long)]
+        max_age_secs: Option<u64>,
     },
 }
 
@@ -83,5 +151,166 @@ pub fn run() -> ExitCode {
                 ExitCode::from(70)
             }
         },
+        Command::Prose { action } => match action {
+            ProseCommand::Check {
+                log,
+                pubkey,
+                head,
+                reply,
+                mode,
+                flag_undisclosed,
+                canon,
+                max_age_secs,
+            } => {
+                let reply = match read_reply(&reply) {
+                    Ok(reply) => reply,
+                    Err(code) => return ExitCode::from(code),
+                };
+                let options = Options {
+                    mode: mode.into(),
+                    flag_undisclosed,
+                    max_age_secs,
+                    now: now_secs(),
+                    canon: Canon::from(canon),
+                };
+                match prose::check(&log, &pubkey, Some(&head), &reply, None, options) {
+                    Ok(report) => match prose::canonical_json(&report) {
+                        Ok(bytes) => {
+                            println!("{}", String::from_utf8_lossy(&bytes));
+                            ExitCode::SUCCESS
+                        }
+                        Err(error) => {
+                            eprintln!("eg: {error}");
+                            ExitCode::from(70)
+                        }
+                    },
+                    Err(error) => {
+                        eprintln!("eg: {error}");
+                        ExitCode::from(70)
+                    }
+                }
+            }
+        },
+        Command::Hook { action } => match action {
+            HookCommand::Stop {
+                log,
+                pubkey,
+                head,
+                mode,
+                flag_undisclosed,
+                max_age_secs,
+            } => {
+                let mut input = String::new();
+                if let Err(error) = std::io::stdin().read_to_string(&mut input) {
+                    eprintln!("eg: {error}");
+                    return ExitCode::from(70);
+                }
+                let host = match hook::parse_host(input.as_bytes()) {
+                    Ok(host) => host,
+                    Err(error) => {
+                        eprintln!("eg: {error}");
+                        return ExitCode::from(70);
+                    }
+                };
+                let reply = match host.reply.clone() {
+                    Some(reply) => reply,
+                    None => match host.transcript_path.as_deref() {
+                        Some(path) => match hook::last_assistant_text(path) {
+                            Ok(Some(text)) => text,
+                            Ok(None) => {
+                                eprintln!("eg: no assistant text in transcript");
+                                return ExitCode::from(70);
+                            }
+                            Err(error) => {
+                                eprintln!("eg: {error}");
+                                return ExitCode::from(70);
+                            }
+                        },
+                        None => {
+                            eprintln!("eg: hook needs reply or transcript_path");
+                            return ExitCode::from(70);
+                        }
+                    },
+                };
+                let Some(log) = log.or_else(|| host.log.clone()) else {
+                    eprintln!("eg: hook needs --log or host log");
+                    return ExitCode::from(70);
+                };
+                let Some(pubkey) = pubkey.or_else(|| host.pubkey.clone()) else {
+                    eprintln!("eg: hook needs --pubkey or host pubkey");
+                    return ExitCode::from(70);
+                };
+                let Some(head) = head.or_else(|| host.head.clone()) else {
+                    eprintln!("eg: hook needs --head or host head");
+                    return ExitCode::from(70);
+                };
+                let mode = mode.map(Mode::from).or(host.mode).unwrap_or(Mode::Warn);
+                let max_age_secs = max_age_secs
+                    .or(host.max_age_secs)
+                    .unwrap_or(prose::DEFAULT_MAX_AGE_SECS);
+                let options = Options {
+                    mode,
+                    flag_undisclosed: flag_undisclosed || host.flag_undisclosed.unwrap_or(false),
+                    max_age_secs,
+                    now: now_secs(),
+                    canon: Canon::Jcs,
+                };
+                match prose::check(
+                    &log,
+                    &pubkey,
+                    Some(&head),
+                    &reply,
+                    host.session_id.as_deref(),
+                    options,
+                ) {
+                    Ok(report) => {
+                        let blocked = report.verdict != "grounded";
+                        if mode == Mode::Enforce && blocked {
+                            match hook::blocking_decision(&report) {
+                                Ok(bytes) => println!("{}", String::from_utf8_lossy(&bytes)),
+                                Err(error) => {
+                                    eprintln!("eg: {error}");
+                                    return ExitCode::from(70);
+                                }
+                            }
+                            ExitCode::from(2)
+                        } else {
+                            if blocked || !report.undisclosed.is_empty() {
+                                eprintln!(
+                                    "eg: prose warning: {} ({})",
+                                    report.verdict, report.retry
+                                );
+                            }
+                            ExitCode::SUCCESS
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("eg: {error}");
+                        ExitCode::from(70)
+                    }
+                }
+            }
+        },
+    }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn read_reply(value: &str) -> Result<String, u8> {
+    if let Some(path) = value.strip_prefix('@') {
+        match fs::read_to_string(path) {
+            Ok(text) => Ok(text),
+            Err(error) => {
+                eprintln!("eg: {error}");
+                Err(70)
+            }
+        }
+    } else {
+        Ok(value.to_string())
     }
 }
