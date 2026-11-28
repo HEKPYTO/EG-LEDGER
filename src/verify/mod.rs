@@ -2,7 +2,7 @@ use crate::canon::{Canon, canonicalize};
 use crate::key::PublicKey;
 use crate::log::MAX_LINE_BYTES;
 use crate::merkle::{TreeHead, empty_root};
-use crate::receipt::{LedgerState, Receipt};
+use crate::receipt::{LedgerState, Receipt, SignedReceipt};
 use std::error::Error;
 use std::fmt;
 use std::fs::File;
@@ -59,6 +59,7 @@ pub fn verify_log_receipts(
     let mut line = Vec::new();
     let mut state: Option<LedgerState> = None;
     let mut receipts = Vec::new();
+    let mut signed: Vec<SignedReceipt> = Vec::new();
 
     loop {
         line.clear();
@@ -81,10 +82,27 @@ pub fn verify_log_receipts(
         };
         let ledger =
             state.get_or_insert_with(|| LedgerState::new_with_canon(receipt.session.clone(), mode));
-        if ledger.verify(&receipt, &public).is_err() {
+        let prepared = match ledger.prepare_for_verify(&receipt) {
+            Ok(prepared) => prepared,
+            Err(_) => return Ok((invalid("receipt verification failed"), Vec::new())),
+        };
+        signed.push(prepared);
+        receipts.push(receipt);
+    }
+
+    if !signed.is_empty() {
+        let key_ids: Vec<&str> = signed.iter().map(|item| item.key_id.as_str()).collect();
+        let payloads: Vec<&[u8]> = signed.iter().map(|item| item.payload.as_slice()).collect();
+        let signatures: Vec<&[u8]> = signed
+            .iter()
+            .map(|item| item.signature.as_slice())
+            .collect();
+        if public
+            .verify_many(&key_ids, &payloads, &signatures)
+            .is_err()
+        {
             return Ok((invalid("receipt verification failed"), Vec::new()));
         }
-        receipts.push(receipt);
     }
 
     let report = match (state, head_path) {

@@ -91,7 +91,8 @@ impl LogWriter {
             .open(log_path)
             .map_err(|_| LogError::Io)?;
         let metadata = file.metadata().map_err(|_| LogError::Io)?;
-        if metadata.file_type().is_symlink() || metadata.mode() & 0o077 != 0 {
+        if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.mode() & 0o077 != 0
+        {
             return Err(LogError::UnsafePermissions);
         }
         if metadata.len() != 0 {

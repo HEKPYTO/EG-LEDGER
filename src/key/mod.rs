@@ -1,5 +1,6 @@
 use ed25519_dalek::{Signature as EdSignature, Signer, SigningKey, Verifier, VerifyingKey};
 use rand_core::OsRng;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt;
@@ -191,6 +192,22 @@ impl PublicKey {
         self.verifying
             .verify(payload, &signature)
             .map_err(|_| KeyError::Verification)
+    }
+
+    pub fn verify_many(
+        &self,
+        key_ids: &[&str],
+        payloads: &[&[u8]],
+        signatures: &[&[u8]],
+    ) -> Result<(), KeyError> {
+        if key_ids.len() != payloads.len() || key_ids.len() != signatures.len() {
+            return Err(KeyError::Verification);
+        }
+        key_ids
+            .par_iter()
+            .zip(payloads)
+            .zip(signatures)
+            .try_for_each(|((key_id, payload), signature)| self.verify(key_id, payload, signature))
     }
 }
 

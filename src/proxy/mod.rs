@@ -494,6 +494,7 @@ pub fn run(options: Options<'_>) -> Result<Report, ProxyError> {
     });
 
     let mut stop: Option<Stop> = None;
+    let mut fatal: Option<ProxyError> = None;
     let mut protocol_failure = false;
     let mut child_exited = false;
     let mut grace_deadline: Option<Instant> = None;
@@ -517,18 +518,35 @@ pub fn run(options: Options<'_>) -> Result<Report, ProxyError> {
                     stop = Some(Stop::Clean);
                 }
             }
-            Ok(event) => {
-                if let Some(reason) = handle_event(event, &mut state)? {
+            Ok(event) => match handle_event(event, &mut state) {
+                Ok(Some(reason)) => {
                     protocol_failure = matches!(reason, Stop::Protocol);
                     stop = Some(reason);
                 }
-            }
+                Ok(None) => {}
+                Err(error) => {
+                    fatal = Some(error);
+                    stop = Some(Stop::Clean);
+                }
+            },
             Err(RecvTimeoutError::Timeout) => {
                 let now = Instant::now();
-                state.expire(now, options.timeout)?;
-                if grace_deadline.is_some_and(|deadline| now >= deadline) {
-                    state.expire(now, Duration::ZERO)?;
-                    stop = Some(Stop::Clean);
+                match state.expire(now, options.timeout) {
+                    Ok(()) => {
+                        if grace_deadline.is_some_and(|deadline| now >= deadline) {
+                            match state.expire(now, Duration::ZERO) {
+                                Ok(()) => stop = Some(Stop::Clean),
+                                Err(error) => {
+                                    fatal = Some(error);
+                                    stop = Some(Stop::Clean);
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        fatal = Some(error);
+                        stop = Some(Stop::Clean);
+                    }
                 }
             }
             Err(RecvTimeoutError::Disconnected) => stop = Some(Stop::Clean),
@@ -553,7 +571,11 @@ pub fn run(options: Options<'_>) -> Result<Report, ProxyError> {
     let _ = done_rx.recv_timeout(Duration::from_secs(1));
     drop(output_thread);
     drop(input_thread);
-    state.writer.write_head().map_err(map_log_error)?;
+    let head = state.writer.write_head();
+    if let Some(error) = fatal {
+        return Err(error);
+    }
+    head.map_err(map_log_error)?;
     if state.writer.head_error().is_some() {
         return Err(ProxyError::Internal);
     }

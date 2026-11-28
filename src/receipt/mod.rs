@@ -151,6 +151,13 @@ pub struct Prepared {
     pub commitment: Commitment,
 }
 
+#[derive(Clone, Debug)]
+pub struct SignedReceipt {
+    pub key_id: String,
+    pub payload: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
 #[derive(Clone)]
 pub struct LedgerState {
     pub session: String,
@@ -429,6 +436,21 @@ impl LedgerState {
     }
 
     pub fn verify(&mut self, receipt: &Receipt, public: &PublicKey) -> Result<(), ReceiptError> {
+        let (commitment, signed) = self.build(receipt)?;
+        public
+            .verify(&signed.key_id, &signed.payload, &signed.signature)
+            .map_err(|_| ReceiptError::Signature)?;
+        self.commit(commitment);
+        Ok(())
+    }
+
+    pub fn prepare_for_verify(&mut self, receipt: &Receipt) -> Result<SignedReceipt, ReceiptError> {
+        let (commitment, signed) = self.build(receipt)?;
+        self.commit(commitment);
+        Ok(signed)
+    }
+
+    fn build(&self, receipt: &Receipt) -> Result<(Commitment, SignedReceipt), ReceiptError> {
         validate(receipt, self.mode)?;
         if receipt.seq != self.seq + 1
             || receipt.session != self.session
@@ -450,15 +472,18 @@ impl LedgerState {
             self.mode,
         )?;
         let signature = hex::decode(&receipt.sig.sig).map_err(|_| ReceiptError::InvalidField)?;
-        public
-            .verify(&receipt.sig.key_id, &payload, &signature)
-            .map_err(|_| ReceiptError::Signature)?;
-        self.commit(Commitment {
-            seq: receipt.seq,
-            leaf,
-            chain,
-        });
-        Ok(())
+        Ok((
+            Commitment {
+                seq: receipt.seq,
+                leaf,
+                chain,
+            },
+            SignedReceipt {
+                key_id: receipt.sig.key_id.clone(),
+                payload,
+                signature,
+            },
+        ))
     }
 
     pub fn root(&self) -> Hash {

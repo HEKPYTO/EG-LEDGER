@@ -11,7 +11,9 @@ use eg_ledger::receipt::{
 use eg_ledger::verify::VerifyStatus;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::ffi::CString;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 #[test]
@@ -545,5 +547,25 @@ fn public_key_and_log_symlinks_are_refused() {
     assert!(matches!(
         PublicKey::load(&pub_link),
         Err(KeyError::UnsafePermissions)
+    ));
+}
+
+#[test]
+fn log_refuses_fifo_and_private_key_refuses_oversize() {
+    let fixture = Fixture::new("fifo");
+    let fifo = fixture.dir.join("fifo");
+    let c_path = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+    assert!(matches!(
+        LogWriter::new(&fifo, &fixture.head_path, 2, fixture.key.clone(), "s1"),
+        Err(LogError::UnsafePermissions)
+    ));
+
+    let oversized = fixture.dir.join("oversized-key.json");
+    fs::write(&oversized, vec![b'x'; (1 << 20) + 1]).unwrap();
+    fs::set_permissions(&oversized, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(matches!(
+        KeyPair::load(&oversized),
+        Err(KeyError::InvalidKeyFile)
     ));
 }
