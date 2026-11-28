@@ -2,7 +2,7 @@
 name = "eg-ledger"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.89"
 publish = false
 license = "Apache-2.0"
 description = "Rust receipt ledger and verifier for MCP tool calls"
