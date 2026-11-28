@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          components: rustfmt, clippy
+      - name: Format
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked
+      - name: Vector diff
+        run: python3 tools/gen_canon_vectors.py
+      - name: Markdown gate
+        run: |
+          bad=0
+          while IFS= read -r file; do
+            case "$file" in
+              README.md|*/README.md|LICENSE) ;;
+              *) printf 'disallowed tracked markdown: %s\n' "$file"; bad=1 ;;
+            esac
+          done < <(git ls-files '*.md')
+          exit "$bad"

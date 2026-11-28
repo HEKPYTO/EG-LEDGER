@@ -1,0 +1,16 @@
+*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/Cargo.toml
+!/Cargo.lock
+!/src/
+!/src/**
+!/tests/
+!/tests/**
+!/tools/
+!/tools/**
+!/examples/
+!/examples/**
+!/.github/
+!/.github/**
