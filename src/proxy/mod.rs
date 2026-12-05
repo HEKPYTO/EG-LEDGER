@@ -7,7 +7,8 @@ use crate::log::{LogError, LogWriter};
 use crate::receipt::{
     CallInfo, ExecInfo, ReceiptInput, ResultInfo, ServerInfo, TargetPreview, ToolInfo, path_digest,
 };
-use rand_core::{OsRng, RngCore};
+use getrandom::SysRng;
+use rand_core::{Rng, UnwrapErr};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -204,7 +205,7 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 
 fn session_id() -> String {
     let mut bytes = [0u8; 8];
-    OsRng.fill_bytes(&mut bytes);
+    UnwrapErr(SysRng).fill_bytes(&mut bytes);
     format!("s-{}", hex::encode(bytes))
 }
 
