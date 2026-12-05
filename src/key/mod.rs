@@ -1,5 +1,6 @@
 use ed25519_dalek::{Signature as EdSignature, Signer, SigningKey, Verifier, VerifyingKey};
-use rand_core::OsRng;
+use getrandom::SysRng;
+use rand_core::UnwrapErr;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -78,7 +79,7 @@ impl KeyPair {
     }
 
     pub fn generate_with_id(key_id: impl Into<String>) -> Self {
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = SigningKey::generate(&mut UnwrapErr(SysRng));
         Self {
             key_id: key_id.into(),
             seed: Zeroizing::new(signing.to_bytes()),

@@ -5,7 +5,8 @@ use ed25519_dalek::SigningKey;
 use eg_ledger::canon::{Canon, canonicalize};
 use eg_ledger::python::{Expectations, verify_python_log};
 use eg_ledger::verify::{VerifyReport, VerifyStatus};
-use rand_core::OsRng;
+use getrandom::SysRng;
+use rand_core::UnwrapErr;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
@@ -86,7 +87,7 @@ fn line_value(line: &[u8]) -> Value {
 }
 
 fn other_key_hex() -> String {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::generate(&mut UnwrapErr(SysRng));
     hex::encode(key.verifying_key().to_bytes())
 }
 
